@@ -101,13 +101,18 @@ class MongoManager:
 
     def save_dataset(self, dataset_id: str, name: str, meta: Dict[str, Any], df: Optional[pd.DataFrame] = None) -> bool:
         """Persist dataset metadata and record documents into MongoDB."""
+        from backend.data.sanitizer import sanitize_for_json
         now = utc_now_iso()
+        clean_meta = sanitize_for_json({
+            k: v for k, v in (meta or {}).items()
+            if k not in ("df", "original_df")
+        })
         doc_meta = {
             "dataset_id": dataset_id,
             "name": name,
-            "meta": meta,
-            "rows_count": len(df) if df is not None else meta.get("rows_count", 0),
-            "columns_count": len(df.columns) if df is not None else meta.get("columns_count", 0),
+            "meta": clean_meta,
+            "rows_count": len(df) if df is not None else clean_meta.get("rows_count", 0),
+            "columns_count": len(df.columns) if df is not None else clean_meta.get("columns_count", 0),
             "updated_at": now
         }
 
@@ -119,8 +124,8 @@ class MongoManager:
                     upsert=True
                 )
                 if df is not None:
-                    # Store records in chunks
-                    records = df.head(5000).to_dict(orient="records")
+                    # Store records in chunks, sanitized for BSON
+                    records = sanitize_for_json(df.head(5000).to_dict(orient="records"))
                     self.db["insight_documents"].delete_many({"dataset_id": dataset_id})
                     for r in records:
                         r["dataset_id"] = dataset_id

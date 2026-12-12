@@ -427,7 +427,8 @@ class DatasetStore:
     def _get_sqlite_path(self) -> str:
         storage_dir = os.getenv("INSIGHT_PERSIST_DIR", os.path.join(os.path.dirname(__file__), "storage"))
         os.makedirs(storage_dir, exist_ok=True)
-        return os.path.join(storage_dir, "persisted_datasets.db")
+        fname = "persisted_datasets_test.db" if os.getenv("PYTEST_CURRENT_TEST") else "persisted_datasets.db"
+        return os.path.join(storage_dir, fname)
 
     def _init_sqlite(self):
         db_path = self._get_sqlite_path()
@@ -487,42 +488,75 @@ class DatasetStore:
             pass
 
     def load_persisted_datasets(self):
-        """Restore persisted user datasets from SQLite on server startup."""
+        """Restore persisted user datasets from SQLite and MongoDB on server startup."""
         try:
             db_path = self._get_sqlite_path()
-            if not os.path.exists(db_path):
-                return
-            self._init_sqlite()
-            with sqlite3.connect(db_path) as conn:
-                rows = conn.execute(
-                    "SELECT id, name, owner_email, created_at, is_cleaned, col_mapping_json, csv_data, original_csv_data FROM datasets"
-                ).fetchall()
-            for row in rows:
-                d_id, name, owner_email, created_at, is_cleaned, col_map_json, csv_data, orig_csv_data = row
-                if d_id in self.datasets or not csv_data:
-                    continue
-                df = pd.read_csv(io.StringIO(csv_data))
-                orig_df = pd.read_csv(io.StringIO(orig_csv_data)) if orig_csv_data else df.copy()
-                col_mapping = json.loads(col_map_json) if col_map_json else {c: c for c in df.columns}
-                profile_res = DataProfiler.profile_dataset(df, col_mapping)
-                quality_res = DataQualityEngine.audit_quality(df, profile_res["columns"])
-                duckdb_engine.register_dataframe(f"data_{d_id}", df)
-                self.datasets[d_id] = {
-                    "id": d_id,
-                    "name": name,
-                    "df": df,
-                    "original_df": orig_df,
-                    "is_cleaned": bool(is_cleaned),
-                    "col_mapping": col_mapping,
-                    "summary": sanitize_for_json(profile_res["summary"]),
-                    "columns": sanitize_for_json(profile_res["columns"]),
-                    "quality": sanitize_for_json(quality_res),
-                    "created_at": created_at,
-                    "owner_email": owner_email,
-                    "is_sample": False
-                }
+            if os.path.exists(db_path):
+                self._init_sqlite()
+                with sqlite3.connect(db_path) as conn:
+                    rows = conn.execute(
+                        "SELECT id, name, owner_email, created_at, is_cleaned, col_mapping_json, csv_data, original_csv_data FROM datasets"
+                    ).fetchall()
+                for row in rows:
+                    d_id, name, owner_email, created_at, is_cleaned, col_map_json, csv_data, orig_csv_data = row
+                    if d_id in self.datasets or not csv_data:
+                        continue
+                    df = pd.read_csv(io.StringIO(csv_data))
+                    orig_df = pd.read_csv(io.StringIO(orig_csv_data)) if orig_csv_data else df.copy()
+                    col_mapping = json.loads(col_map_json) if col_map_json else {c: c for c in df.columns}
+                    profile_res = DataProfiler.profile_dataset(df, col_mapping)
+                    quality_res = DataQualityEngine.audit_quality(df, profile_res["columns"])
+                    duckdb_engine.register_dataframe(f"data_{d_id}", df)
+                    self.datasets[d_id] = {
+                        "id": d_id,
+                        "name": name,
+                        "df": df,
+                        "original_df": orig_df,
+                        "is_cleaned": bool(is_cleaned),
+                        "col_mapping": col_mapping,
+                        "summary": sanitize_for_json(profile_res["summary"]),
+                        "columns": sanitize_for_json(profile_res["columns"]),
+                        "quality": sanitize_for_json(quality_res),
+                        "created_at": created_at,
+                        "owner_email": owner_email,
+                        "is_sample": False
+                    }
         except Exception as e:
             print(f"SQLite restore warning: {e}")
+
+        # Also restore from MongoDB if connected (for ephemeral cloud filesystems)
+        try:
+            from backend.data.mongo_manager import mongo_manager
+            if mongo_manager.connected and mongo_manager.db is not None:
+                for doc in mongo_manager.db["insight_datasets"].find({}, {"_id": 0}):
+                    d_id = doc.get("dataset_id")
+                    meta = doc.get("meta") or {}
+                    if not d_id or d_id in self.datasets or meta.get("is_sample"):
+                        continue
+                    records = list(mongo_manager.db["insight_documents"].find({"dataset_id": d_id}, {"_id": 0, "dataset_id": 0}))
+                    if not records:
+                        continue
+                    df = pd.DataFrame(records)
+                    col_mapping = meta.get("col_mapping") or {c: c for c in df.columns}
+                    profile_res = DataProfiler.profile_dataset(df, col_mapping)
+                    quality_res = DataQualityEngine.audit_quality(df, profile_res["columns"])
+                    duckdb_engine.register_dataframe(f"data_{d_id}", df)
+                    self.datasets[d_id] = {
+                        "id": d_id,
+                        "name": doc.get("name", meta.get("name", d_id)),
+                        "df": df,
+                        "original_df": df.copy(),
+                        "is_cleaned": bool(meta.get("is_cleaned", False)),
+                        "col_mapping": col_mapping,
+                        "summary": sanitize_for_json(profile_res["summary"]),
+                        "columns": sanitize_for_json(profile_res["columns"]),
+                        "quality": sanitize_for_json(quality_res),
+                        "created_at": meta.get("created_at", "Restored"),
+                        "owner_email": meta.get("owner_email"),
+                        "is_sample": False
+                    }
+        except Exception as e:
+            print(f"MongoDB restore warning: {e}")
 
 # Singleton store
 dataset_store = DatasetStore()
