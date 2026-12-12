@@ -270,7 +270,8 @@ class StoryEngine:
 
         domain = summary.get("domain", "Enterprise Analytics")
         total_rows = summary.get("total_rows", 0)
-        primary_measure = summary.get("measures", ["Revenue"])[0].replace("_", " ").title()
+        measures_list = summary.get("measures") or ["Value"]
+        primary_measure = measures_list[0].replace("_", " ").title()
 
         # Build prompt for Qwen
         prompt = build_story_prompt(summary, insights, quality_summary)
