@@ -24,12 +24,14 @@ interface EChartComponentProps {
   options: any;
   className?: string;
   onEvents?: Record<string, (params: any) => void>;
+  allowExport?: boolean;
 }
 
 export const EChartComponent: React.FC<EChartComponentProps> = ({
   options,
   className = 'chart-box',
-  onEvents
+  onEvents,
+  allowExport = true,
 }) => {
   const chartRef = useRef<HTMLDivElement | null>(null);
   const instanceRef = useRef<any>(null);
@@ -80,7 +82,35 @@ export const EChartComponent: React.FC<EChartComponentProps> = ({
     };
   }, [options, onEvents]);
 
-  return <div ref={chartRef} className={className} />;
+  const handleExportPng = () => {
+    if (!instanceRef.current) return;
+    const isLight = !document.documentElement.classList.contains('dark');
+    const url = instanceRef.current.getDataURL({
+      type: 'png',
+      pixelRatio: 2,
+      backgroundColor: isLight ? '#ffffff' : '#0f172a',
+    });
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `insightai_chart_${Date.now()}.png`;
+    a.click();
+  };
+
+  return (
+    <div className="relative group/chart">
+      {allowExport && (
+        <button
+          type="button"
+          onClick={handleExportPng}
+          title="Export chart as PNG"
+          className="opacity-0 group-hover/chart:opacity-100 focus:opacity-100 transition-opacity absolute top-1 right-1 z-10 px-2 py-1 rounded-lg bg-slate-900/80 border border-slate-700 text-[10px] font-mono text-slate-300 hover:text-white"
+        >
+          PNG
+        </button>
+      )}
+      <div ref={chartRef} className={className} />
+    </div>
+  );
 };
 
 export default EChartComponent;

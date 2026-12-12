@@ -14,6 +14,9 @@ import IntroModal from './components/IntroModal';
 import AboutModal from './components/AboutModal';
 import ShareModal from './components/ShareModal';
 import SecurityModal from './components/SecurityModal';
+import AuthModal from './components/AuthModal';
+import LandingView from './views/LandingView';
+import SettingsView from './views/SettingsView';
 import {
   DescriptiveStatisticsLabView,
   DataCleaningLabView,
@@ -26,6 +29,7 @@ import * as api from './services/api';
 
 const STUDIO_NAV_ITEMS: NavItem[] = [
   { id: 'workspace_home', label: 'Upload', icon: 'upload-cloud', badge: 'Home' },
+  { id: 'landing', label: 'Platform Overview', icon: 'home' },
   { id: 'dashboard', label: 'Executive Command Center', icon: 'layout-dashboard', badge: 'Briefing' },
   { id: 'growth_opportunities', label: 'Growth & Leakage Radar', icon: 'zap', badge: 'Strategic' },
   { id: 'what_if', label: 'Scenario & What-If Planner', icon: 'trending-up', badge: 'Simulation' },
@@ -36,6 +40,7 @@ const STUDIO_NAV_ITEMS: NavItem[] = [
   { id: 'relationships', label: 'Drivers & Correlation Map', icon: 'network' },
   { id: 'data_cleaning', label: 'Data Integrity & Cleaning', icon: 'wrench' },
   { id: 'explorer', label: 'Raw Data Explorer', icon: 'table' },
+  { id: 'settings', label: 'Settings & Data', icon: 'settings' },
 ];
 
 const DEFAULT_WHAT_IF_PARAMS = {
@@ -85,17 +90,24 @@ export const App: React.FC = () => {
   const [activeDatasetId, setActiveDatasetId] = useState<string>('');
   const [activeTab, setActiveTab] = useState<string>('workspace_home');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    const saved = localStorage.getItem('insight_theme');
+    return saved === 'light' ? 'light' : 'dark';
+  });
   const [isPresentation, setIsPresentation] = useState<boolean>(false);
   const [uploading, setUploading] = useState<boolean>(false);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [refreshToast, setRefreshToast] = useState<string | null>(null);
 
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    localStorage.setItem('insight_theme', theme);
+  }, [theme]);
+
   // Authentication & Security State
-  const [currentUser, setCurrentUser] = useState<any>({
-    name: 'Private Browser Session',
-    role: 'Session User',
-    provider: 'Temporary Session'
-  });
+  const [currentUser, setCurrentUser] = useState<any>(null);
+  const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
   const [showSecurityModal, setShowSecurityModal] = useState<boolean>(false);
   const [showShareModal, setShowShareModal] = useState<boolean>(false);
   const [sharedDatasetInfo, setSharedDatasetInfo] = useState<any>(null);
@@ -212,16 +224,14 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const exportStory = useCallback(async () => {
+  const exportStory = useCallback(async (format: 'md' | 'pdf' | 'csv' | 'xlsx' = 'md') => {
     if (!activeDatasetId) return;
     try {
-      const blob = await api.exportStory(activeDatasetId);
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `InsightAI_Story_${activeDatasetId}.md`;
-      link.click();
-      URL.revokeObjectURL(url);
+      const ext = format;
+      await api.downloadAuthenticatedFile(
+        `/api/stories/${activeDatasetId}/export?format=${format}`,
+        `InsightAI_Report_${activeDatasetId}.${ext}`
+      );
     } catch (err: any) {
       setStoryError(err.message || 'Unable to export the story deck.');
     }
@@ -329,17 +339,25 @@ export const App: React.FC = () => {
       console.error('Logout error:', err);
     } finally {
       api.cleanupBrowserSession();
-      setDatasets([]);
-      setActiveDatasetId('');
-      setDashboardData(null);
-      setWhatIfResult(null);
-      setForecastData(null);
-      setExecutiveBriefing(null);
-      setOpportunitiesData(null);
-      setRefreshToast('Private browser session closed.');
+      setCurrentUser(null);
+      setRefreshToast('Signed out successfully.');
       setTimeout(() => setRefreshToast(null), 3500);
     }
   };
+
+  useEffect(() => {
+    const token = api.getAuthToken();
+    if (token) {
+      api.fetchCurrentUser()
+        .then((res) => {
+          if (res?.user) setCurrentUser(res.user);
+        })
+        .catch(() => {
+          api.setAuthToken(null);
+          setCurrentUser(null);
+        });
+    }
+  }, []);
 
   // Check URL for ?share= token
   useEffect(() => {
@@ -765,6 +783,10 @@ export const App: React.FC = () => {
           }}
           onOpenUpload={() => filePickerRef.current?.click()}
           onOpenAbout={() => setShowAboutModal(true)}
+          currentUser={currentUser}
+          onOpenAuthModal={() => setShowAuthModal(true)}
+          mobileOpen={mobileSidebarOpen}
+          onCloseMobile={() => setMobileSidebarOpen(false)}
         />
       )}
 
@@ -782,8 +804,12 @@ export const App: React.FC = () => {
           onOpenShareModal={() => setShowShareModal(true)}
           userPermission={activeDataset?.user_permission || sharedDatasetInfo?.permission}
           currentUser={currentUser}
+          onOpenAuthModal={() => setShowAuthModal(true)}
           onOpenSecurityModal={() => setShowSecurityModal(true)}
           onLogout={handleLogout}
+          theme={theme}
+          onToggleTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+          onToggleMobileMenu={() => setMobileSidebarOpen(!mobileSidebarOpen)}
         />
 
         {/* Analytical Pipeline Flow Control Stepper */}
@@ -796,6 +822,43 @@ export const App: React.FC = () => {
         {/* Main Content View Container */}
         <main className="flex-1 overflow-y-auto custom-scrollbar p-6 bg-darkbg">
           <TabErrorBoundary key={activeTab}>
+          {activeTab === 'landing' && (
+            <LandingView
+              datasetsCount={datasets.length}
+              activeDatasetName={datasetMeta?.name}
+              onStartUpload={() => setActiveTab('workspace_home')}
+              onOpenDashboard={() => {
+                setActiveTab('dashboard');
+                const targetId = activeDatasetId || (datasets.length > 0 ? datasets[0].id : null);
+                if (targetId) loadDashboard(targetId);
+              }}
+              onLoadSample={handleLoadSampleData}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsView
+              theme={theme}
+              onToggleTheme={setTheme}
+              currentUser={currentUser}
+              onOpenAuthModal={() => setShowAuthModal(true)}
+              onOpenSecurityModal={() => setShowSecurityModal(true)}
+              onLogout={handleLogout}
+              datasets={datasets}
+              activeDatasetId={activeDatasetId}
+              onSelectDataset={(id) => {
+                setActiveDatasetId(id);
+                loadDashboard(id);
+              }}
+              onRefreshDatasets={loadDatasets}
+              onDeleteDataset={handleDeleteDataset}
+              onNotify={(msg) => {
+                setRefreshToast(msg);
+                setTimeout(() => setRefreshToast(null), 3500);
+              }}
+            />
+          )}
+
           {activeTab === 'workspace_home' && (
             <WorkspaceHomeView
               datasets={datasets}
@@ -1066,6 +1129,19 @@ export const App: React.FC = () => {
         currentUser={currentUser}
         onLogout={handleLogout}
         onUserUpdated={() => api.fetchCurrentUser().then(res => setCurrentUser(res.user)).catch(() => setCurrentUser(null))}
+      />
+
+      {/* User Authentication Modal */}
+      <AuthModal
+        isOpen={showAuthModal}
+        onClose={() => setShowAuthModal(false)}
+        onSuccess={(user) => {
+          setCurrentUser(user);
+          loadDatasets();
+          setRefreshToast(`Welcome, ${user.name || user.email || 'Analyst'}!`);
+          setTimeout(() => setRefreshToast(null), 3500);
+        }}
+        onOpenSecuritySettings={() => setShowSecurityModal(true)}
       />
 
       {/* Share Dataset Modal */}

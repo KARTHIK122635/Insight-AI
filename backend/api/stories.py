@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Response, Depends
+from fastapi import APIRouter, HTTPException, Response, Depends, Query
 from pydantic import BaseModel
 from typing import Optional, Dict, Any, List
 from backend.data.store import dataset_store
@@ -88,8 +88,9 @@ def save_user_customized_story(
     return sanitize_for_json({"success": True, "saved_sections_count": len(req.sections)})
 
 @router.get("/{dataset_id}/export")
-def export_story_markdown(
+def export_story_report(
     dataset_id: str,
+    format: str = Query("md", pattern="^(md|pdf|csv|xlsx)$"),
     identity: Optional[Dict[str, Any]] = Depends(get_optional_identity)
 ):
     owner_email = identity.get("email") if identity else None
@@ -112,6 +113,28 @@ def export_story_markdown(
             quality_summary=ds["quality"],
             table_name=f"data_{dataset_id}",
             df=ds["df"]
+        )
+
+    if format == "pdf":
+        pdf_bytes = ReportExporter.to_pdf(story_data, summary=ds["summary"], quality=ds["quality"])
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f"attachment; filename=InsightAI_Report_{dataset_id}.pdf"}
+        )
+    if format == "csv":
+        csv_bytes = ReportExporter.to_csv(story_data, summary=ds["summary"], quality=ds["quality"])
+        return Response(
+            content=csv_bytes,
+            media_type="text/csv",
+            headers={"Content-Disposition": f"attachment; filename=InsightAI_Report_{dataset_id}.csv"}
+        )
+    if format == "xlsx":
+        xlsx_bytes = ReportExporter.to_excel(story_data, summary=ds["summary"], quality=ds["quality"], df=ds["df"])
+        return Response(
+            content=xlsx_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f"attachment; filename=InsightAI_Report_{dataset_id}.xlsx"}
         )
 
     md_content = ReportExporter.to_markdown(story_data)

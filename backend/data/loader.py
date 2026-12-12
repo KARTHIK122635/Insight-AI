@@ -53,6 +53,10 @@ class DataLoader:
                 if hasattr(file_path_or_buffer, "seek"):
                     file_path_or_buffer.seek(0)
                 df = pd.read_csv(file_path_or_buffer, sep=delimiter, encoding="latin1")
+            except pd.errors.EmptyDataError:
+                raise ValueError("The uploaded file is empty or has no columns.")
+            except pd.errors.ParserError as pe:
+                raise ValueError(f"Could not parse delimited file cleanly: {pe}")
 
         elif ext in [".xlsx", ".xls"]:
             df = pd.read_excel(file_path_or_buffer)
@@ -99,6 +103,9 @@ class DataLoader:
             conn.close()
         else:
             raise ValueError(f"Unsupported file format: '{ext}'. Allowed formats: CSV, TSV, TXT, Excel (.xlsx/.xls), Parquet, JSON, SQLite (.db/.sqlite).")
+
+        if df is None or df.empty or len(df.columns) == 0:
+            raise ValueError("Uploaded dataset is empty or contains 0 data rows.")
 
         # Clean column names
         original_cols = list(df.columns)

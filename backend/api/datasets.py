@@ -1,8 +1,14 @@
-from fastapi import APIRouter, UploadFile, File, HTTPException, Depends, Header
+from fastapi import APIRouter, UploadFile, File, HTTPException, Depends, Header, Response, Query
+from pydantic import BaseModel
 from typing import Optional, Dict, Any
+import io
+import re
 from backend.data.loader import DataLoader
 from backend.data.store import dataset_store
 from backend.api.security_deps import get_optional_identity
+
+class RenameDatasetRequest(BaseModel):
+    name: str
 
 router = APIRouter(prefix="/api/datasets", tags=["datasets"])
 
@@ -46,6 +52,8 @@ async def upload_dataset(
     try:
         # 2. File size ceiling validation
         content = await file.read()
+        if len(content) == 0:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty (0 bytes).")
         if len(content) > MAX_UPLOAD_SIZE_BYTES:
             raise HTTPException(
                 status_code=413, 
@@ -167,6 +175,87 @@ def select_active_dataset(
     duckdb_engine.register_dataframe("dataset", ds["df"])
     
     return {"success": True, "active_id": dataset_id}
+
+@router.patch("/{dataset_id}")
+def rename_dataset_endpoint(
+    dataset_id: str,
+    req: RenameDatasetRequest,
+    identity: Optional[Dict[str, Any]] = Depends(get_optional_identity)
+):
+    owner_email = identity.get("email") if identity else None
+    try:
+        ds = dataset_store.rename_dataset(dataset_id, req.name, owner_email=owner_email)
+        return {"success": True, "id": dataset_id, "name": ds["name"]}
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Dataset not found or access denied")
+    except PermissionError as pe:
+        raise HTTPException(status_code=403, detail=str(pe))
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+@router.post("/{dataset_id}/reset")
+def reset_dataset_endpoint(
+    dataset_id: str,
+    share_token: Optional[str] = None,
+    identity: Optional[Dict[str, Any]] = Depends(get_optional_identity)
+):
+    owner_email = identity.get("email") if identity else None
+    token = share_token or (identity.get("share_token") if identity else None)
+    try:
+        ds = dataset_store.reset_dataset(dataset_id, owner_email=owner_email, share_token=token)
+        return {
+            "success": True,
+            "id": dataset_id,
+            "name": ds["name"],
+            "is_cleaned": ds.get("is_cleaned", False),
+            "summary": ds["summary"],
+            "quality": ds["quality"]
+        }
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Dataset not found or access denied")
+    except PermissionError as pe:
+        raise HTTPException(status_code=403, detail=str(pe))
+
+@router.get("/{dataset_id}/export")
+def export_dataset_endpoint(
+    dataset_id: str,
+    version: str = Query("cleaned", pattern="^(original|cleaned)$"),
+    format: str = Query("csv", pattern="^(csv|xlsx)$"),
+    share_token: Optional[str] = None,
+    identity: Optional[Dict[str, Any]] = Depends(get_optional_identity)
+):
+    owner_email = identity.get("email") if identity else None
+    token = share_token or (identity.get("share_token") if identity else None)
+    ds = dataset_store.get_dataset(dataset_id, owner_email=owner_email, share_token=token)
+    if not ds:
+        raise HTTPException(status_code=404, detail="Dataset not found or access denied")
+
+    df = ds.get("original_df") if (version == "original" and ds.get("original_df") is not None) else ds["df"]
+    safe_name = re.sub(r"[^\w]", "_", ds["name"]).lower()
+    prefix = "original" if version == "original" else "cleaned"
+
+    if format == "xlsx":
+        buf = io.BytesIO()
+        df.to_excel(buf, index=False, engine="openpyxl")
+        return Response(
+            content=buf.getvalue(),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={
+                "Content-Disposition": f"attachment; filename={prefix}_{safe_name}.xlsx",
+                "X-Content-Type-Options": "nosniff"
+            }
+        )
+
+    csv_buf = io.StringIO()
+    df.to_csv(csv_buf, index=False)
+    return Response(
+        content=csv_buf.getvalue().encode("utf-8"),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": f"attachment; filename={prefix}_{safe_name}.csv",
+            "X-Content-Type-Options": "nosniff"
+        }
+    )
 
 @router.delete("/{dataset_id}")
 def delete_dataset_endpoint(

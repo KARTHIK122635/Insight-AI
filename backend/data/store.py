@@ -1,4 +1,7 @@
 import os
+import io
+import json
+import sqlite3
 import uuid
 import datetime
 import pandas as pd
@@ -75,6 +78,8 @@ class DatasetStore:
             "id": d_id,
             "name": name,
             "df": df,
+            "original_df": df.copy(),
+            "is_cleaned": False,
             "col_mapping": col_mapping,
             "summary": sanitize_for_json(profile_res["summary"]),
             "columns": sanitize_for_json(profile_res["columns"]),
@@ -87,6 +92,9 @@ class DatasetStore:
         if owner_email:
             self.user_active_datasets[owner_email] = d_id
         self.active_dataset_id = d_id
+
+        if not is_sample:
+            self._persist_dataset_sqlite(d_id)
 
         try:
             from backend.data.mongo_manager import mongo_manager
@@ -131,11 +139,66 @@ class DatasetStore:
 
         ds.update({
             "df": new_df,
+            "is_cleaned": True,
             "col_mapping": col_mapping,
             "summary": sanitize_for_json(profile_res["summary"]),
             "columns": sanitize_for_json(profile_res["columns"]),
             "quality": sanitize_for_json(quality_res)
         })
+        if not ds.get("is_sample"):
+            self._persist_dataset_sqlite(d_id)
+        return ds
+
+    def reset_dataset(
+        self,
+        d_id: str,
+        owner_email: Optional[str] = None,
+        share_token: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Restore cleaned dataset back to its original uploaded DataFrame."""
+        ds = self.get_dataset(d_id, owner_email=owner_email, share_token=share_token)
+        if not ds:
+            raise KeyError(f"Dataset {d_id} not found or access denied")
+        if ds.get("user_permission") == "view":
+            raise PermissionError("Read-only access: cannot reset dataset.")
+
+        orig = ds.get("original_df")
+        if orig is None:
+            return ds
+
+        restored_df = orig.copy()
+        col_mapping = {c: c for c in restored_df.columns}
+        profile_res = DataProfiler.profile_dataset(restored_df, col_mapping)
+        quality_res = DataQualityEngine.audit_quality(restored_df, profile_res["columns"])
+
+        duckdb_engine.register_dataframe(f"data_{d_id}", restored_df)
+        duckdb_engine.register_dataframe("dataset", restored_df)
+
+        ds.update({
+            "df": restored_df,
+            "is_cleaned": False,
+            "col_mapping": col_mapping,
+            "summary": sanitize_for_json(profile_res["summary"]),
+            "columns": sanitize_for_json(profile_res["columns"]),
+            "quality": sanitize_for_json(quality_res)
+        })
+        if not ds.get("is_sample"):
+            self._persist_dataset_sqlite(d_id)
+        return ds
+
+    def rename_dataset(self, d_id: str, new_name: str, owner_email: Optional[str] = None) -> Dict[str, Any]:
+        """Rename a dataset owned by the current user or session."""
+        ds = self.get_dataset(d_id, owner_email=owner_email)
+        if not ds:
+            raise KeyError(f"Dataset {d_id} not found or access denied")
+        if ds.get("user_permission") not in ("owner", "editor"):
+            raise PermissionError("Only dataset owners can rename this dataset.")
+        clean_name = new_name.strip()
+        if not clean_name:
+            raise ValueError("Dataset name cannot be empty.")
+        ds["name"] = clean_name
+        if not ds.get("is_sample"):
+            self._persist_dataset_sqlite(d_id)
         return ds
 
     def get_dataset(
@@ -194,6 +257,7 @@ class DatasetStore:
                     return False
 
             del self.datasets[d_id]
+            self._delete_persisted_sqlite(d_id)
             try:
                 from backend.data.mongo_manager import mongo_manager
                 mongo_manager.delete_dataset(d_id)
@@ -290,6 +354,7 @@ class DatasetStore:
             "created_at": v.get("created_at", "Recently added"),
             "owner_email": v.get("owner_email"),
             "is_sample": v.get("is_sample", False),
+            "is_cleaned": v.get("is_cleaned", False),
             "is_active": k == active_id,
             "user_permission": "owner" if (user_email and v.get("owner_email") == user_email) else "viewer"
         }
@@ -328,6 +393,7 @@ class DatasetStore:
         for d_id in to_delete:
             if d_id in self.datasets:
                 del self.datasets[d_id]
+            self._delete_persisted_sqlite(d_id)
             try:
                 duckdb_engine.execute(f"DROP VIEW IF EXISTS data_{d_id}")
             except Exception:
@@ -357,6 +423,106 @@ class DatasetStore:
                 })
         except Exception as e:
             print("Notice during legacy demo dataset purge:", e)
+
+    def _get_sqlite_path(self) -> str:
+        storage_dir = os.getenv("INSIGHT_PERSIST_DIR", os.path.join(os.path.dirname(__file__), "storage"))
+        os.makedirs(storage_dir, exist_ok=True)
+        return os.path.join(storage_dir, "persisted_datasets.db")
+
+    def _init_sqlite(self):
+        db_path = self._get_sqlite_path()
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS datasets (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    owner_email TEXT,
+                    created_at TEXT,
+                    is_cleaned INTEGER DEFAULT 0,
+                    col_mapping_json TEXT,
+                    csv_data TEXT,
+                    original_csv_data TEXT
+                )
+            """)
+
+    def _persist_dataset_sqlite(self, d_id: str):
+        try:
+            ds = self.datasets.get(d_id)
+            if not ds or ds.get("is_sample"):
+                return
+            self._init_sqlite()
+            db_path = self._get_sqlite_path()
+            csv_buf = io.StringIO()
+            ds["df"].to_csv(csv_buf, index=False)
+            orig_buf = io.StringIO()
+            (ds.get("original_df") if ds.get("original_df") is not None else ds["df"]).to_csv(orig_buf, index=False)
+            with sqlite3.connect(db_path) as conn:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO datasets
+                    (id, name, owner_email, created_at, is_cleaned, col_mapping_json, csv_data, original_csv_data)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        d_id,
+                        ds["name"],
+                        ds.get("owner_email"),
+                        ds.get("created_at"),
+                        1 if ds.get("is_cleaned") else 0,
+                        json.dumps(ds.get("col_mapping", {})),
+                        csv_buf.getvalue(),
+                        orig_buf.getvalue(),
+                    )
+                )
+        except Exception as e:
+            print(f"SQLite persist warning for {d_id}: {e}")
+
+    def _delete_persisted_sqlite(self, d_id: str):
+        try:
+            db_path = self._get_sqlite_path()
+            if os.path.exists(db_path):
+                with sqlite3.connect(db_path) as conn:
+                    conn.execute("DELETE FROM datasets WHERE id = ?", (d_id,))
+        except Exception:
+            pass
+
+    def load_persisted_datasets(self):
+        """Restore persisted user datasets from SQLite on server startup."""
+        try:
+            db_path = self._get_sqlite_path()
+            if not os.path.exists(db_path):
+                return
+            self._init_sqlite()
+            with sqlite3.connect(db_path) as conn:
+                rows = conn.execute(
+                    "SELECT id, name, owner_email, created_at, is_cleaned, col_mapping_json, csv_data, original_csv_data FROM datasets"
+                ).fetchall()
+            for row in rows:
+                d_id, name, owner_email, created_at, is_cleaned, col_map_json, csv_data, orig_csv_data = row
+                if d_id in self.datasets or not csv_data:
+                    continue
+                df = pd.read_csv(io.StringIO(csv_data))
+                orig_df = pd.read_csv(io.StringIO(orig_csv_data)) if orig_csv_data else df.copy()
+                col_mapping = json.loads(col_map_json) if col_map_json else {c: c for c in df.columns}
+                profile_res = DataProfiler.profile_dataset(df, col_mapping)
+                quality_res = DataQualityEngine.audit_quality(df, profile_res["columns"])
+                duckdb_engine.register_dataframe(f"data_{d_id}", df)
+                self.datasets[d_id] = {
+                    "id": d_id,
+                    "name": name,
+                    "df": df,
+                    "original_df": orig_df,
+                    "is_cleaned": bool(is_cleaned),
+                    "col_mapping": col_mapping,
+                    "summary": sanitize_for_json(profile_res["summary"]),
+                    "columns": sanitize_for_json(profile_res["columns"]),
+                    "quality": sanitize_for_json(quality_res),
+                    "created_at": created_at,
+                    "owner_email": owner_email,
+                    "is_sample": False
+                }
+        except Exception as e:
+            print(f"SQLite restore warning: {e}")
 
 # Singleton store
 dataset_store = DatasetStore()

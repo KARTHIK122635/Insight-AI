@@ -70,7 +70,26 @@ class EmailVerifyRequest(BaseModel):
     verification_code: str
     name: Optional[str] = None
 
+class UserRegisterRequest(BaseModel):
+    name: str
+    email: str
+    password: str
+    role: Optional[str] = "Data Analyst"
+
+class UserLoginRequest(BaseModel):
+    email: str
+    password: str
+
 EMAIL_OTP_STORE: Dict[str, Dict[str, Any]] = {}
+
+def hash_password(password: str) -> tuple:
+    salt = secrets.token_hex(16)
+    derived = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000)
+    return derived.hex(), salt
+
+def verify_password(password: str, hashed_hex: str, salt: str) -> bool:
+    derived = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000)
+    return secrets.compare_digest(derived.hex(), hashed_hex)
 
 def create_session_jwt(user_data: Dict[str, Any]) -> str:
     """Generate signed HS256 JWT session token with 7-day expiration."""
@@ -96,9 +115,24 @@ def decode_session_jwt(token: str) -> Optional[Dict[str, Any]]:
         logger.warning(f"JWT decode failure: {err}")
         return None
 
+def find_user_by_email(email: str) -> Optional[Dict[str, Any]]:
+    """Find user record by email in MongoDB or in-memory fallback."""
+    normalized_email = email.strip().lower()
+    if mongo_manager.connected and mongo_manager.db is not None:
+        try:
+            doc = mongo_manager.db["insight_users"].find_one({"email": normalized_email})
+            if doc:
+                doc_copy = dict(doc)
+                doc_copy["_id"] = str(doc_copy["_id"])
+                return doc_copy
+        except Exception as err:
+            logger.error(f"Error finding user in MongoDB: {err}")
+
+    return next((u for u in mongo_manager.fallback_store["insight_users"] if u.get("email") == normalized_email), None)
+
 def upsert_user_record(user_profile: Dict[str, Any]) -> Dict[str, Any]:
     """Persist or update user profile in MongoDB or in-memory fallback."""
-    email = user_profile.get("email")
+    email = user_profile.get("email", "").strip().lower()
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     record = {
         "google_id": user_profile.get("google_id"),
@@ -109,6 +143,10 @@ def upsert_user_record(user_profile: Dict[str, Any]) -> Dict[str, Any]:
         "role": user_profile.get("role", "Data Analyst"),
         "last_login": now
     }
+    if "password_hash" in user_profile:
+        record["password_hash"] = user_profile["password_hash"]
+    if "salt" in user_profile:
+        record["salt"] = user_profile["salt"]
 
     if mongo_manager.connected and mongo_manager.db is not None:
         try:
@@ -129,6 +167,80 @@ def upsert_user_record(user_profile: Dict[str, Any]) -> Dict[str, Any]:
         mongo_manager.fallback_store["insight_users"].append(record)
 
     return record
+
+
+# ─── EMAIL & PASSWORD AUTHENTICATION ENDPOINTS ────────────────────────────────
+
+@router.post("/auth/register")
+def register_user(req: UserRegisterRequest):
+    """Register a new user account with salted PBKDF2-SHA256 password hashing."""
+    email = req.email.strip().lower()
+    if not email or "@" not in email or "." not in email:
+        raise HTTPException(status_code=400, detail="Please provide a valid email address.")
+    if len(req.password.strip()) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters long.")
+
+    name = req.name.strip() if req.name and req.name.strip() else email.split("@")[0].title()
+    if find_user_by_email(email):
+        raise HTTPException(status_code=400, detail="An account with this email already exists. Please sign in.")
+
+    pw_hash, salt = hash_password(req.password.strip())
+    avatar = f"https://ui-avatars.com/api/?name={name.replace(' ', '+')}&background=4f46e5&color=fff&bold=true"
+    user_record = upsert_user_record({
+        "email": email,
+        "name": name,
+        "password_hash": pw_hash,
+        "salt": salt,
+        "picture": avatar,
+        "role": req.role or "Data Analyst",
+        "email_verified": True
+    })
+    session_jwt = create_session_jwt(user_record)
+    return {
+        "success": True,
+        "token": session_jwt,
+        "user": {
+            "name": user_record["name"],
+            "email": user_record["email"],
+            "picture": user_record["picture"],
+            "role": user_record["role"],
+            "provider": "Email & Password"
+        },
+        "message": f"Account created successfully. Welcome, {name}!"
+    }
+
+
+@router.post("/auth/login")
+def login_user(req: UserLoginRequest):
+    """Authenticate an existing user with Email and Password."""
+    email = req.email.strip().lower()
+    user = find_user_by_email(email)
+    if not user or not user.get("password_hash") or not user.get("salt"):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password.")
+    if not verify_password(req.password.strip(), user["password_hash"], user["salt"]):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password.")
+
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    user["last_login"] = now
+    if mongo_manager.connected and mongo_manager.db is not None:
+        try:
+            mongo_manager.db["insight_users"].update_one({"email": email}, {"$set": {"last_login": now}})
+        except Exception as err:
+            logger.error(f"Error updating last_login in MongoDB: {err}")
+
+    session_jwt = create_session_jwt(user)
+    return {
+        "success": True,
+        "token": session_jwt,
+        "user": {
+            "name": user.get("name") or email.split("@")[0].title(),
+            "email": user["email"],
+            "picture": user.get("picture") or f"https://ui-avatars.com/api/?name={email[0].upper()}&background=4f46e5&color=fff&bold=true",
+            "role": user.get("role", "Data Analyst"),
+            "provider": "Email & Password"
+        },
+        "message": f"Welcome back, {user.get('name', email)}!"
+    }
 
 
 # ─── GOOGLE AUTHENTICATION ENDPOINTS ──────────────────────────────────────────

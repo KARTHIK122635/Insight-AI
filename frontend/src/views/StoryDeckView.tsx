@@ -7,7 +7,7 @@ interface StoryDeckViewProps {
   loading: boolean;
   error: string | null;
   onGenerate: () => void;
-  onExport: () => void;
+  onExport: (format?: 'md' | 'pdf' | 'csv' | 'xlsx') => void;
 }
 
 const narrativeLines = (content: string) => content.split(/\r?\n/).map((line, index) => {
@@ -59,7 +59,13 @@ export const StoryDeckView: React.FC<StoryDeckViewProps> = ({ story, loading, er
             <h2 className="text-2xl md:text-4xl font-bold tracking-tight text-white mt-3">{story.dataset_name || 'Executive Intelligence Story'}</h2>
             <p className="text-sm text-slate-300 mt-3 max-w-2xl">{story.story?.executive_summary || 'A concise, evidence-backed readout of the active dataset.'}</p>
           </div>
-          <div className="flex items-center gap-2 shrink-0"><button onClick={onGenerate} className="px-3 py-2 rounded-xl border border-white/10 bg-white/5 text-xs text-slate-200 hover:bg-white/10 flex items-center gap-1.5"><Icon name="refresh-cw" className="w-3.5 h-3.5" /> Rebuild</button><button onClick={onExport} className="px-3 py-2 rounded-xl bg-cyan-300 hover:bg-cyan-200 text-xs font-bold text-slate-950 flex items-center gap-1.5"><Icon name="file-text" className="w-3.5 h-3.5" /> Export</button></div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button onClick={onGenerate} className="px-3 py-2 rounded-xl border border-white/10 bg-white/5 text-xs text-slate-200 hover:bg-white/10 flex items-center gap-1.5"><Icon name="refresh-cw" className="w-3.5 h-3.5" /> Rebuild</button>
+            <button onClick={() => onExport('pdf')} className="px-3 py-2 rounded-xl bg-cyan-300 hover:bg-cyan-200 text-xs font-bold text-slate-950 flex items-center gap-1.5"><Icon name="file-text" className="w-3.5 h-3.5" /> Export PDF</button>
+            <button onClick={() => onExport('xlsx')} className="px-3 py-2 rounded-xl border border-emerald-400/30 bg-emerald-500/15 hover:bg-emerald-500/25 text-xs font-semibold text-emerald-200 flex items-center gap-1.5">Excel</button>
+            <button onClick={() => onExport('csv')} className="px-3 py-2 rounded-xl border border-white/15 bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-200 flex items-center gap-1.5">CSV</button>
+            <button onClick={() => onExport('md')} className="px-3 py-2 rounded-xl border border-white/15 bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-200 flex items-center gap-1.5">MD</button>
+          </div>
         </div>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-7">{[['Chapters', sections.length], ['Current lens', activeSection.badge || 'Overview'], ['Evidence mode', 'Deterministic'], ['Domain', story.domain || 'General analytics']].map(([label, value]) => <div key={label} className="rounded-2xl border border-white/10 bg-black/15 p-3"><div className="text-[10px] uppercase tracking-wider text-slate-400">{label}</div><div className="text-sm font-semibold text-white mt-1 truncate">{value}</div></div>)}</div>
       </header>

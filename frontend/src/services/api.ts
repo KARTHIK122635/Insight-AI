@@ -18,7 +18,7 @@ export function cleanupBrowserSession() {
   }).catch(() => {});
 }
 
-async function requestJson<T>(path: string, options: RequestInit = {}): Promise<T> {
+async function requestJson<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, options);
   const contentType = res.headers.get('content-type') || '';
   const data = contentType.includes('application/json') ? await res.json() : null;
@@ -65,17 +65,17 @@ export function getActiveShareToken(): string | null {
 }
 
 export function getAuthHeaders(): Record<string, string> {
+  const token = getAuthToken();
   const shareToken = getActiveShareToken();
   const headers: Record<string, string> = {};
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
   if (shareToken) {
     headers['X-Share-Token'] = shareToken;
   }
   headers['X-Session-ID'] = getSessionId();
   return headers;
-}
-
-if (typeof window !== 'undefined') {
-  window.addEventListener('pagehide', cleanupBrowserSession);
 }
 
 // ─── CORE DATASET ENDPOINTS ──────────────────────────────────────────────────
@@ -99,6 +99,40 @@ export async function deleteDataset(id: string) {
     method: 'DELETE',
     headers: getAuthHeaders(),
   });
+}
+
+export async function renameDataset(id: string, name: string) {
+  return requestJson(`/api/datasets/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+    body: JSON.stringify({ name }),
+  });
+}
+
+export async function resetDataset(id: string) {
+  return requestJson(`/api/datasets/${id}/reset`, {
+    method: 'POST',
+    headers: getAuthHeaders(),
+  });
+}
+
+export async function downloadAuthenticatedFile(url: string, fallbackFilename: string) {
+  const res = await fetch(`${API_BASE}${url}`, { headers: getAuthHeaders() });
+  if (!res.ok) {
+    throw new Error('Failed to export file');
+  }
+  const blob = await res.blob();
+  const disp = res.headers.get('content-disposition') || '';
+  const match = disp.match(/filename=([^;]+)/i);
+  const filename = match ? match[1].replace(/["']/g, '').trim() : fallbackFilename;
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(objUrl);
 }
 
 export async function fetchDashboard(id: string, slicers: Record<string, any> = {}) {
@@ -317,6 +351,38 @@ export async function executeSQL(sql: string, limit: number = 100) {
 }
 
 // ─── AUTHENTICATION ENDPOINTS ────────────────────────────────────────────────
+
+export async function registerUser(name: string, email: string, password: string, role: string = 'Data Analyst') {
+  const res = await fetch(`${API_BASE}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, email, password, role }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.detail || 'Registration failed');
+  }
+  if (data.token) {
+    setAuthToken(data.token);
+  }
+  return data;
+}
+
+export async function loginWithPassword(email: string, password: string) {
+  const res = await fetch(`${API_BASE}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.detail || 'Login failed');
+  }
+  if (data.token) {
+    setAuthToken(data.token);
+  }
+  return data;
+}
 
 export async function loginWithGoogle(credential: string, clientId?: string) {
   const res = await fetch(`${API_BASE}/api/auth/google`, {

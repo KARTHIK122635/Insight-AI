@@ -50,6 +50,7 @@ from backend.data.store import dataset_store
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    dataset_store.load_persisted_datasets()
     if len(dataset_store.datasets) == 0:
         try:
             from backend.api.datasets import load_sample_dataset
@@ -87,10 +88,30 @@ async def add_security_headers(request, call_next):
     )
     return response
 
-# Enable CORS for Next.js or external frontends
+# Basic Rate Limiting Middleware (generous per-IP window for API protection)
+import time
+from collections import defaultdict
+_rate_buckets: dict = defaultdict(list)
+RATE_LIMIT_MAX_REQ = int(os.getenv("RATE_LIMIT_PER_MIN", "300"))
+
+@app.middleware("http")
+async def rate_limit_middleware(request, call_next):
+    if request.url.path.startswith("/api/") and not os.getenv("PYTEST_CURRENT_TEST"):
+        client_ip = request.client.host if request.client else "unknown"
+        now = time.time()
+        window_start = now - 60.0
+        _rate_buckets[client_ip] = [t for t in _rate_buckets[client_ip] if t > window_start]
+        if len(_rate_buckets[client_ip]) >= RATE_LIMIT_MAX_REQ:
+            return JSONResponse(status_code=429, content={"detail": "Rate limit exceeded. Please wait a moment."})
+        _rate_buckets[client_ip].append(now)
+    return await call_next(request)
+
+# Enable CORS for external frontends (configurable via CORS_ORIGINS env var)
+cors_origins_env = os.getenv("CORS_ORIGINS", "*").strip()
+allowed_origins = ["*"] if cors_origins_env == "*" else [o.strip() for o in cors_origins_env.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

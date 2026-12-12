@@ -1,4 +1,8 @@
-from typing import Dict, Any
+import io
+import csv
+from typing import Dict, Any, List
+import pandas as pd
+
 
 class ReportExporter:
     @staticmethod
@@ -33,3 +37,181 @@ class ReportExporter:
             md_lines.append(f"{i}. **{act}**")
 
         return "\n\n".join(md_lines)
+
+    @staticmethod
+    def to_csv(story_data: Dict[str, Any], summary: Dict[str, Any] = None, quality: Dict[str, Any] = None) -> bytes:
+        """Export structured analytical summary and insights as downloadable CSV."""
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["Section", "Metric / Topic", "Details"])
+        writer.writerow(["Metadata", "Dataset Name", story_data.get("dataset_name", "Dataset")])
+        writer.writerow(["Metadata", "Domain", story_data.get("domain", "General Analytics")])
+        if summary:
+            writer.writerow(["Metadata", "Total Rows", summary.get("total_rows", "")])
+            writer.writerow(["Metadata", "Total Columns", summary.get("total_columns", "")])
+        if quality:
+            writer.writerow(["Data Quality", "Quality Score", f"{quality.get('score', '')}/100 ({quality.get('grade', '')})"])
+            writer.writerow(["Data Quality", "Missing %", quality.get("missing_percentage", "")])
+            writer.writerow(["Data Quality", "Duplicate Rows", quality.get("duplicate_rows", "")])
+
+        story = story_data.get("story", {})
+        for key, label in [
+            ("executive_summary", "Executive Summary"),
+            ("overall_performance", "Overall Performance"),
+            ("growth_drivers", "Growth Drivers"),
+            ("underperforming_areas", "Underperforming Areas"),
+            ("anomalies", "Statistical Anomalies"),
+            ("risks", "Strategic Risks"),
+            ("opportunities", "High-Value Opportunities"),
+        ]:
+            val = story.get(key, "")
+            if val:
+                writer.writerow(["Narrative", label, str(val).replace("\n", " ")])
+
+        for i, act in enumerate(story.get("recommended_actions", []), 1):
+            writer.writerow(["Recommended Action", f"Action {i}", str(act)])
+
+        return buf.getvalue().encode("utf-8")
+
+    @staticmethod
+    def to_excel(story_data: Dict[str, Any], summary: Dict[str, Any] = None, quality: Dict[str, Any] = None, df: pd.DataFrame = None) -> bytes:
+        """Export multi-sheet analytical report (Summary & Insights + Statistics) as Excel (.xlsx)."""
+        buf = io.BytesIO()
+        story = story_data.get("story", {})
+        overview_rows = [
+            {"Category": "Dataset", "Item": "Dataset Name", "Value": story_data.get("dataset_name", "Dataset")},
+            {"Category": "Dataset", "Item": "Business Domain", "Value": story_data.get("domain", "General Analytics")},
+        ]
+        if summary:
+            overview_rows.append({"Category": "Dataset", "Item": "Total Rows", "Value": summary.get("total_rows", "")})
+            overview_rows.append({"Category": "Dataset", "Item": "Total Columns", "Value": summary.get("total_columns", "")})
+        if quality:
+            overview_rows.append({"Category": "Quality", "Item": "Health Score", "Value": f"{quality.get('score', '')}/100 ({quality.get('grade', '')})"})
+            overview_rows.append({"Category": "Quality", "Item": "Duplicate Rows", "Value": quality.get("duplicate_rows", 0)})
+
+        for key, label in [
+            ("executive_summary", "Executive Summary"),
+            ("overall_performance", "Overall Performance"),
+            ("growth_drivers", "Growth Drivers"),
+            ("underperforming_areas", "Underperforming Areas"),
+            ("anomalies", "Anomalies & Outliers"),
+            ("risks", "Strategic Risks"),
+            ("opportunities", "Opportunities"),
+        ]:
+            if story.get(key):
+                overview_rows.append({"Category": "Insights", "Item": label, "Value": story.get(key)})
+
+        for i, act in enumerate(story.get("recommended_actions", []), 1):
+            overview_rows.append({"Category": "Action Plan", "Item": f"Action {i}", "Value": act})
+
+        with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+            pd.DataFrame(overview_rows).to_excel(writer, sheet_name="Executive Report", index=False)
+            if df is not None and not df.empty:
+                num_df = df.select_dtypes(include="number")
+                if not num_df.empty:
+                    num_df.describe().transpose().reset_index().rename(columns={"index": "Column"}).to_excel(
+                        writer, sheet_name="Numeric Statistics", index=False
+                    )
+                df.head(100).to_excel(writer, sheet_name="Data Sample", index=False)
+
+        return buf.getvalue()
+
+    @staticmethod
+    def to_pdf(story_data: Dict[str, Any], summary: Dict[str, Any] = None, quality: Dict[str, Any] = None) -> bytes:
+        """Generate a valid, multi-line PDF 1.4 analytical report without external C-extension dependencies."""
+        import textwrap
+
+        def _pdf_escape(text: str) -> str:
+            ascii_text = text.encode("latin-1", "replace").decode("latin-1")
+            return ascii_text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+        lines: List[str] = [
+            f"InsightAI Executive Report: {story_data.get('dataset_name', 'Dataset')}",
+            f"Domain: {story_data.get('domain', 'General Analytics')}",
+        ]
+        if summary:
+            lines.append(f"Records: {summary.get('total_rows', 0)} | Columns: {summary.get('total_columns', 0)}")
+        if quality:
+            lines.append(f"Data Quality Score: {quality.get('score', 'N/A')}/100 (Grade {quality.get('grade', 'N/A')})")
+        lines.append("-" * 72)
+
+        story = story_data.get("story", {})
+        for key, title in [
+            ("executive_summary", "1. Executive Summary"),
+            ("overall_performance", "2. Overall Performance"),
+            ("growth_drivers", "3. Growth Drivers"),
+            ("underperforming_areas", "4. Underperforming Areas"),
+            ("anomalies", "5. Statistical Anomalies"),
+            ("risks", "6. Strategic Risks"),
+            ("opportunities", "7. High-Value Opportunities"),
+        ]:
+            val = str(story.get(key, "")).strip()
+            if val:
+                lines.append("")
+                lines.append(title)
+                for wrapped in textwrap.wrap(val, width=85):
+                    lines.append(f"  {wrapped}")
+
+        actions = story.get("recommended_actions", [])
+        if actions:
+            lines.append("")
+            lines.append("8. Recommended Actions")
+            for idx, act in enumerate(actions, 1):
+                for wrapped in textwrap.wrap(f"{idx}. {act}", width=85):
+                    lines.append(f"  {wrapped}")
+
+        # Paginate at ~48 lines per page
+        page_size = 48
+        pages = [lines[i:i + page_size] for i in range(0, max(1, len(lines)), page_size)]
+
+        objects: List[bytes] = []
+        # Obj 1: Catalog, Obj 2: Pages, Obj 3: Font
+        page_obj_ids = []
+        next_id = 4
+        content_streams = []
+        for page_lines in pages:
+            stream_cmds = ["BT", "/F1 10 Tf", "50 760 Td", "14 TL"]
+            for idx, ln in enumerate(page_lines):
+                escaped = _pdf_escape(ln)
+                if idx == 0:
+                    stream_cmds.append(f"({escaped}) Tj")
+                else:
+                    stream_cmds.append(f"T* ({escaped}) Tj")
+            stream_cmds.append("ET")
+            stream_bytes = "\n".join(stream_cmds).encode("latin-1")
+            page_id = next_id
+            content_id = next_id + 1
+            page_obj_ids.append((page_id, content_id))
+            content_streams.append((page_id, content_id, stream_bytes))
+            next_id += 2
+
+        kids_str = " ".join(f"{pid} 0 R" for pid, _ in page_obj_ids)
+        objects.append(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+        objects.append(f"2 0 obj\n<< /Type /Pages /Kids [{kids_str}] /Count {len(page_obj_ids)} >>\nendobj\n".encode("latin-1"))
+        objects.append(b"3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n")
+
+        for pid, cid, stream_bytes in content_streams:
+            objects.append(
+                f"{pid} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                f"/Resources << /Font << /F1 3 0 R >> >> /Contents {cid} 0 R >>\nendobj\n".encode("latin-1")
+            )
+            objects.append(
+                f"{cid} 0 obj\n<< /Length {len(stream_bytes)} >>\nstream\n".encode("latin-1")
+                + stream_bytes
+                + b"\nendstream\nendobj\n"
+            )
+
+        pdf = bytearray(b"%PDF-1.4\n")
+        offsets = [0]
+        for obj in objects:
+            offsets.append(len(pdf))
+            pdf.extend(obj)
+        xref_pos = len(pdf)
+        pdf.extend(f"xref\n0 {len(offsets)}\n".encode("latin-1"))
+        pdf.extend(b"0000000000 65535 f \n")
+        for off in offsets[1:]:
+            pdf.extend(f"{off:010d} 00000 n \n".encode("latin-1"))
+        pdf.extend(
+            f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("latin-1")
+        )
+        return bytes(pdf)
