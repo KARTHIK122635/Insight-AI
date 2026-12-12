@@ -134,10 +134,16 @@ def upsert_user_record(user_profile: Dict[str, Any]) -> Dict[str, Any]:
                 {"$set": record, "$setOnInsert": {"created_at": now}},
                 upsert=True
             )
+            return record
         except Exception as err:
             logger.error(f"Error upserting user in MongoDB: {err}")
+            if mongo_manager.require_mongodb:
+                raise HTTPException(status_code=503, detail="Persistent user database unavailable.")
 
-    # Memory fallback sync
+    if mongo_manager.require_mongodb:
+        raise HTTPException(status_code=503, detail="Persistent user database is required but not connected.")
+
+    # Memory fallback sync (local/test only)
     existing = next((u for u in mongo_manager.fallback_store["insight_users"] if u.get("email") == email), None)
     if existing:
         existing.update(record)
@@ -654,6 +660,12 @@ def set_google_client_id(
 ):
     """Configure or update the Google Client ID at runtime (authenticated)."""
     DYNAMIC_GOOGLE_CONFIG["client_id"] = req.client_id.strip()
+    if mongo_manager.connected and mongo_manager.db is not None:
+        mongo_manager.db["insight_app_config"].update_one(
+            {"key": "google_oauth"},
+            {"$set": {"key": "google_oauth", "client_id": DYNAMIC_GOOGLE_CONFIG["client_id"], "updated_by": identity.get("email")}},
+            upsert=True
+        )
     logger.info(f"Google Client ID updated in runtime configuration by {identity.get('email')}.")
     return {
         "success": True,

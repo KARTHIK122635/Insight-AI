@@ -46,6 +46,7 @@ from backend.api.cleaning import router as cleaning_router
 from backend.api.mongodb_tools import router as mongodb_router
 from backend.api.auth import router as auth_router
 from backend.api.shares import router as shares_router
+from backend.api.settings import router as settings_router
 from backend.data.store import dataset_store
 
 @asynccontextmanager
@@ -138,6 +139,7 @@ app.include_router(cleaning_router)
 app.include_router(mongodb_router)
 app.include_router(auth_router)
 app.include_router(shares_router)
+app.include_router(settings_router)
 
 @app.get("/api/health")
 def health_check():

@@ -36,7 +36,8 @@ def chat_with_analyst(
         mongo_manager.save_chat_message(
             dataset_id=ds["id"],
             role="user",
-            text=req.question
+            text=req.question,
+            owner_email=owner_email,
         )
 
         response = ai_orchestrator.process_user_query(
@@ -52,7 +53,8 @@ def chat_with_analyst(
             dataset_id=ds["id"],
             role="assistant",
             text=response.get("answer", "Analysis complete."),
-            sql=response.get("sql")
+            sql=response.get("sql"),
+            owner_email=owner_email,
         )
 
         return response
@@ -69,7 +71,7 @@ def get_chat_history(
     ds = dataset_store.get_dataset(dataset_id, owner_email=owner_email)
     if not ds:
         raise HTTPException(status_code=404, detail="Dataset not found or access denied.")
-    history = mongo_manager.get_chat_history(dataset_id)
+    history = mongo_manager.get_chat_history(dataset_id, owner_email=owner_email)
     return {"history": history}
 
 @router.delete("/history/{dataset_id}")
@@ -82,7 +84,7 @@ def clear_chat_history(
     ds = dataset_store.get_dataset(dataset_id, owner_email=owner_email)
     if not ds:
         raise HTTPException(status_code=404, detail="Dataset not found or access denied.")
-    success = mongo_manager.clear_chat_history(dataset_id)
+    success = mongo_manager.clear_chat_history(dataset_id, owner_email=owner_email)
     return {"success": success, "message": "Chat history cleared successfully."}
 
 

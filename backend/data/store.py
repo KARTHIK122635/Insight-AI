@@ -94,13 +94,16 @@ class DatasetStore:
         self.active_dataset_id = d_id
 
         if not is_sample:
-            self._persist_dataset_sqlite(d_id)
-
-        try:
             from backend.data.mongo_manager import mongo_manager
-            mongo_manager.save_dataset(d_id, name, self.datasets[d_id], df)
-        except Exception:
-            pass
+            if not mongo_manager.require_mongodb:
+                self._persist_dataset_sqlite(d_id)
+            mongo_manager.save_dataset(
+                d_id,
+                name,
+                self.datasets[d_id],
+                df=df,
+                original_df=self.datasets[d_id]["original_df"],
+            )
         return d_id
 
     def update_dataset(
@@ -146,7 +149,16 @@ class DatasetStore:
             "quality": sanitize_for_json(quality_res)
         })
         if not ds.get("is_sample"):
-            self._persist_dataset_sqlite(d_id)
+            from backend.data.mongo_manager import mongo_manager
+            if not mongo_manager.require_mongodb:
+                self._persist_dataset_sqlite(d_id)
+            mongo_manager.save_dataset(
+                d_id,
+                name,
+                ds,
+                df=new_df,
+                original_df=ds.get("original_df"),
+            )
         return ds
 
     def reset_dataset(
@@ -183,7 +195,16 @@ class DatasetStore:
             "quality": sanitize_for_json(quality_res)
         })
         if not ds.get("is_sample"):
-            self._persist_dataset_sqlite(d_id)
+            from backend.data.mongo_manager import mongo_manager
+            if not mongo_manager.require_mongodb:
+                self._persist_dataset_sqlite(d_id)
+            mongo_manager.save_dataset(
+                d_id,
+                ds["name"],
+                ds,
+                df=restored_df,
+                original_df=ds.get("original_df"),
+            )
         return ds
 
     def rename_dataset(self, d_id: str, new_name: str, owner_email: Optional[str] = None) -> Dict[str, Any]:
@@ -198,7 +219,16 @@ class DatasetStore:
             raise ValueError("Dataset name cannot be empty.")
         ds["name"] = clean_name
         if not ds.get("is_sample"):
-            self._persist_dataset_sqlite(d_id)
+            from backend.data.mongo_manager import mongo_manager
+            if not mongo_manager.require_mongodb:
+                self._persist_dataset_sqlite(d_id)
+            mongo_manager.save_dataset(
+                d_id,
+                clean_name,
+                ds,
+                df=ds.get("df"),
+                original_df=ds.get("original_df"),
+            )
         return ds
 
     def get_dataset(
@@ -533,10 +563,33 @@ class DatasetStore:
                     meta = doc.get("meta") or {}
                     if not d_id or d_id in self.datasets or meta.get("is_sample"):
                         continue
-                    records = list(mongo_manager.db["insight_documents"].find({"dataset_id": d_id}, {"_id": 0, "dataset_id": 0}))
-                    if not records:
-                        continue
-                    df = pd.DataFrame(records)
+
+                    cleaned_docs = list(
+                        mongo_manager.db["insight_documents"]
+                        .find({"dataset_id": d_id, "version": "cleaned"}, {"_id": 0})
+                        .sort("row_index", 1)
+                    )
+                    orig_docs = list(
+                        mongo_manager.db["insight_documents"]
+                        .find({"dataset_id": d_id, "version": "original"}, {"_id": 0})
+                        .sort("row_index", 1)
+                    )
+                    if cleaned_docs:
+                        df = pd.DataFrame([r["data"] for r in cleaned_docs if "data" in r])
+                        orig_df = (
+                            pd.DataFrame([r["data"] for r in orig_docs if "data" in r])
+                            if orig_docs else df.copy()
+                        )
+                    else:
+                        legacy_docs = list(
+                            mongo_manager.db["insight_documents"]
+                            .find({"dataset_id": d_id}, {"_id": 0, "dataset_id": 0})
+                        )
+                        if not legacy_docs:
+                            continue
+                        df = pd.DataFrame(legacy_docs)
+                        orig_df = df.copy()
+
                     col_mapping = meta.get("col_mapping") or {c: c for c in df.columns}
                     profile_res = DataProfiler.profile_dataset(df, col_mapping)
                     quality_res = DataQualityEngine.audit_quality(df, profile_res["columns"])
@@ -545,14 +598,14 @@ class DatasetStore:
                         "id": d_id,
                         "name": doc.get("name", meta.get("name", d_id)),
                         "df": df,
-                        "original_df": df.copy(),
-                        "is_cleaned": bool(meta.get("is_cleaned", False)),
+                        "original_df": orig_df,
+                        "is_cleaned": bool(doc.get("is_cleaned", meta.get("is_cleaned", False))),
                         "col_mapping": col_mapping,
                         "summary": sanitize_for_json(profile_res["summary"]),
                         "columns": sanitize_for_json(profile_res["columns"]),
                         "quality": sanitize_for_json(quality_res),
                         "created_at": meta.get("created_at", "Restored"),
-                        "owner_email": meta.get("owner_email"),
+                        "owner_email": doc.get("owner_email") or meta.get("owner_email"),
                         "is_sample": False
                     }
         except Exception as e:
