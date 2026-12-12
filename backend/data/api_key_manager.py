@@ -85,18 +85,22 @@ class ApiKeyManager:
             "is_active": True
         }
 
-    def list_keys(self) -> List[Dict[str, Any]]:
-        """List all generated API keys with masked prefixes (raw keys excluded)."""
+    def list_keys(self, owner_email: Optional[str] = None) -> List[Dict[str, Any]]:
+        """List generated API keys with masked prefixes (raw keys excluded), scoped by owner_email when provided."""
         keys = []
+        query_filter = {"created_by": owner_email} if owner_email else {}
         if mongo_manager.connected and mongo_manager.db is not None:
             try:
-                cursor = mongo_manager.db["insight_api_keys"].find({}, {"_id": 0, "hashed_key": 0})
+                cursor = mongo_manager.db["insight_api_keys"].find(query_filter, {"_id": 0, "hashed_key": 0})
                 keys = list(cursor)
             except Exception as err:
                 logger.error(f"Error fetching API keys from MongoDB: {err}")
                 keys = mongo_manager.fallback_store.get("insight_api_keys", [])
         else:
             keys = mongo_manager.fallback_store.get("insight_api_keys", [])
+
+        if owner_email:
+            keys = [k for k in keys if k.get("created_by") == owner_email]
 
         # Sanitize records to exclude hashed_key if present in memory
         sanitized = []
@@ -176,12 +180,13 @@ class ApiKeyManager:
 
         return success
 
-    def delete_key(self, key_id: str) -> bool:
-        """Permanently delete an API key by ID."""
+    def delete_key(self, key_id: str, owner_email: Optional[str] = None) -> bool:
+        """Permanently delete an API key by ID, enforcing ownership when owner_email is specified."""
         success = False
         if mongo_manager.connected and mongo_manager.db is not None:
             try:
-                res = mongo_manager.db["insight_api_keys"].delete_one({"key_id": key_id})
+                q = {"key_id": key_id, "created_by": owner_email} if owner_email else {"key_id": key_id}
+                res = mongo_manager.db["insight_api_keys"].delete_one(q)
                 success = res.deleted_count > 0
             except Exception as err:
                 logger.error(f"Error deleting API key in MongoDB: {err}")
@@ -189,7 +194,7 @@ class ApiKeyManager:
         initial_len = len(mongo_manager.fallback_store.get("insight_api_keys", []))
         mongo_manager.fallback_store["insight_api_keys"] = [
             k for k in mongo_manager.fallback_store.get("insight_api_keys", [])
-            if k.get("key_id") != key_id
+            if not (k.get("key_id") == key_id and (owner_email is None or k.get("created_by") == owner_email))
         ]
         if len(mongo_manager.fallback_store.get("insight_api_keys", [])) < initial_len:
             success = True

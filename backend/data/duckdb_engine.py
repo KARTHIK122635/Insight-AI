@@ -62,6 +62,47 @@ class DuckDBEngine:
                 raise ValueError(f"Security restriction: Keyword or function not permitted ({pattern}). Only SELECT analytical queries are permitted.")
         return cleaned_sql
 
+    def query_isolated(self, sql: str, df: pd.DataFrame, dataset_id: str, limit: Optional[int] = None) -> Dict[str, Any]:
+        """Execute read-only SQL in a per-request isolated DuckDB connection containing ONLY the authorized dataset."""
+        clean_sql = self.validate_sql(sql)
+        if limit and "LIMIT" not in clean_sql.upper():
+            clean_sql = f"{clean_sql} LIMIT {limit}"
+
+        start_time = time.perf_counter()
+        iso_conn = duckdb.connect(database=":memory:", read_only=False)
+        try:
+            iso_conn.register("dataset", df)
+            clean_id = re.sub(r"[^\w]", "_", dataset_id).lower()
+            iso_conn.register(f"data_{clean_id}", df)
+            rel = iso_conn.sql(clean_sql)
+            if rel is None:
+                return {
+                    "columns": [],
+                    "rows": [],
+                    "row_count": 0,
+                    "duration_ms": round((time.perf_counter() - start_time) * 1000, 2),
+                    "sql": clean_sql
+                }
+            df_result = rel.df()
+        finally:
+            iso_conn.close()
+
+        duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
+        for col in df_result.columns:
+            if pd.api.types.is_datetime64_any_dtype(df_result[col]):
+                df_result[col] = df_result[col].dt.strftime("%Y-%m-%d %H:%M:%S")
+            elif pd.api.types.is_numeric_dtype(df_result[col]):
+                df_result[col] = df_result[col].replace([float("inf"), float("-inf")], None)
+                df_result[col] = df_result[col].where(pd.notnull(df_result[col]), None)
+
+        return {
+            "columns": list(df_result.columns),
+            "rows": df_result.to_dict(orient="records"),
+            "row_count": len(df_result),
+            "duration_ms": duration_ms,
+            "sql": clean_sql
+        }
+
     def query(self, sql: str, limit: Optional[int] = None) -> Dict[str, Any]:
         """
         Execute an analytical SQL query against registered datasets.

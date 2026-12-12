@@ -810,6 +810,7 @@ export const App: React.FC = () => {
           theme={theme}
           onToggleTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
           onToggleMobileMenu={() => setMobileSidebarOpen(!mobileSidebarOpen)}
+          showDatasetActions={activeTab !== 'landing' && activeTab !== 'settings' && Boolean(activeDatasetId)}
         />
 
         {/* Analytical Pipeline Flow Control Stepper */}
@@ -1105,6 +1106,7 @@ export const App: React.FC = () => {
         isOpen={showSQLModal}
         onClose={() => setShowSQLModal(false)}
         datasetName={datasetMeta?.name}
+        datasetId={activeDatasetId}
       />
 
       {/* Platform Architecture & Intro Guide Modal */}

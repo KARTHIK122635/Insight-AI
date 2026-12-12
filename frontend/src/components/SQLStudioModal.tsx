@@ -6,12 +6,14 @@ interface SQLStudioModalProps {
   isOpen: boolean;
   onClose: () => void;
   datasetName?: string;
+  datasetId?: string;
 }
 
 export const SQLStudioModal: React.FC<SQLStudioModalProps> = ({
   isOpen,
   onClose,
   datasetName,
+  datasetId,
 }) => {
   const [query, setQuery] = useState('SELECT * FROM dataset LIMIT 15;');
   const [results, setResults] = useState<any>(null);
@@ -26,7 +28,7 @@ export const SQLStudioModal: React.FC<SQLStudioModalProps> = ({
     setError(null);
     const start = performance.now();
     try {
-      const data = await api.executeSQL(query);
+      const data = await api.executeSQL(query, 100, datasetId);
       const elapsed = Math.round(performance.now() - start);
       setResults(data);
       setExecTimeMs(elapsed);

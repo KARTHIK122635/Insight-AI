@@ -18,21 +18,27 @@ def test_mongodb_status_endpoint():
     assert "collections_count" in data
     assert isinstance(data["collections"], list)
 
+def _mongo_auth_headers():
+    token = client.post("/api/auth/demo-google").json()["token"]
+    return {"Authorization": f"Bearer {token}"}
+
 def test_mongodb_connect_validation():
-    """Verify POST /api/mongodb/connect validates empty URI."""
-    response = client.post("/api/mongodb/connect", json={"uri": "", "database": "test_db"})
+    """Verify POST /api/mongodb/connect validates empty URI (authenticated)."""
+    headers = _mongo_auth_headers()
+    response = client.post("/api/mongodb/connect", headers=headers, json={"uri": "", "database": "test_db"})
     assert response.status_code == 400
 
     # Test with mock local URI
-    response = client.post("/api/mongodb/connect", json={"uri": "mongodb://localhost:27017/insight_ai", "database": "insight_ai"})
+    response = client.post("/api/mongodb/connect", headers=headers, json={"uri": "mongodb://localhost:27017/insight_ai", "database": "insight_ai"})
     assert response.status_code == 200
     data = response.json()
     assert "status" in data
     assert "database" in data
 
 def test_mongodb_import_and_duckdb_registration():
-    """Verify importing a collection creates an active DuckDB dataset."""
-    response = client.post("/api/mongodb/import", json={
+    """Verify importing a collection creates an active DuckDB dataset (authenticated)."""
+    headers = _mongo_auth_headers()
+    response = client.post("/api/mongodb/import", headers=headers, json={
         "collection_name": "customer_accounts",
         "dataset_name": "MongoDB Customer Accounts",
         "limit": 100
@@ -51,16 +57,16 @@ def test_mongodb_import_and_duckdb_registration():
     assert result[0]["cnt"] == data["rows_imported"]
 
 def test_mongodb_export_dataset():
-    """Verify exporting an active dataset into a MongoDB collection."""
-    # Ensure there is an active dataset
+    """Verify exporting an active dataset into a MongoDB collection (authenticated)."""
+    headers = _mongo_auth_headers()
     df = pd.DataFrame({
         "product_sku": ["SKU_1", "SKU_2", "SKU_3"],
         "price": [100.0, 150.5, 200.0],
         "category": ["A", "B", "A"]
     })
-    d_id = dataset_store.add_dataset("Export Test Dataset", df, {c: c for c in df.columns})
+    d_id = dataset_store.add_dataset("Export Test Dataset", df, {c: c for c in df.columns}, owner_email="alex.morgan@enterprise.google.com")
 
-    response = client.post("/api/mongodb/export", json={
+    response = client.post("/api/mongodb/export", headers=headers, json={
         "dataset_id": d_id,
         "collection_name": "exported_products"
     })

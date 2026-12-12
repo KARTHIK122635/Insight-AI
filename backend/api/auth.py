@@ -15,15 +15,18 @@ import httpx
 
 from backend.data.api_key_manager import api_key_manager
 from backend.data.mongo_manager import mongo_manager
+from backend.api.jwt_utils import (
+    JWT_SECRET,
+    JWT_ALGORITHM,
+    JWT_EXPIRY_DAYS,
+    create_session_jwt,
+    decode_session_jwt,
+)
+from backend.api.security_deps import get_authenticated_identity
 
 logger = logging.getLogger("insight_ai.auth")
 
 router = APIRouter(prefix="/api", tags=["Authentication & Security"])
-
-# JWT Secret & Configuration
-JWT_SECRET = os.getenv("JWT_SECRET", "insight_ai_deterministic_secret_key_2026_enterprise")
-JWT_ALGORITHM = "HS256"
-JWT_EXPIRY_DAYS = 7
 
 # Dynamic Google Client ID store (can be populated via env or UI)
 DYNAMIC_GOOGLE_CONFIG = {
@@ -90,30 +93,6 @@ def hash_password(password: str) -> tuple:
 def verify_password(password: str, hashed_hex: str, salt: str) -> bool:
     derived = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000)
     return secrets.compare_digest(derived.hex(), hashed_hex)
-
-def create_session_jwt(user_data: Dict[str, Any]) -> str:
-    """Generate signed HS256 JWT session token with 7-day expiration."""
-    now = datetime.datetime.now(datetime.timezone.utc)
-    payload = {
-        "sub": str(user_data.get("google_id") or user_data.get("email")),
-        "email": user_data.get("email"),
-        "name": user_data.get("name"),
-        "picture": user_data.get("picture"),
-        "role": user_data.get("role", "Data Analyst"),
-        "provider": "google",
-        "iat": int(now.timestamp()),
-        "exp": int((now + datetime.timedelta(days=JWT_EXPIRY_DAYS)).timestamp())
-    }
-    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
-
-def decode_session_jwt(token: str) -> Optional[Dict[str, Any]]:
-    """Decode and validate session JWT."""
-    try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        return payload
-    except Exception as err:
-        logger.warning(f"JWT decode failure: {err}")
-        return None
 
 def find_user_by_email(email: str) -> Optional[Dict[str, Any]]:
     """Find user record by email in MongoDB or in-memory fallback."""
@@ -269,19 +248,10 @@ async def authenticate_google(req: GoogleAuthRequest):
     except Exception as err:
         logger.error(f"Failed to connect to Google OAuth service: {err}")
 
-    # Fallback to local JWT decode if Google tokeninfo is unreachable or running in mock mode
-    if not google_data:
-        try:
-            unverified = jwt.decode(token, options={"verify_signature": False})
-            if "email" in unverified:
-                google_data = unverified
-        except Exception:
-            pass
-
-    if not google_data or "email" not in google_data:
+    if not google_data or "email" not in google_data or str(google_data.get("email_verified", "true")).lower() == "false":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid Google OAuth ID token. Token verification failed with Google Identity Services."
+            detail="Invalid Google OAuth ID token. Verified Google Identity Services token is required."
         )
 
     # Optional Client ID check if configured
@@ -350,50 +320,11 @@ def authenticate_demo_google():
 
 @router.post("/auth/personal-login")
 def authenticate_personal_login(req: PersonalLoginRequest):
-    """
-    Authenticate a user via their personal Gmail or Google account.
-    Creates a dedicated, isolated analytics workspace specifically tied to this user's identity.
-    Ensures complete data privacy: uploaded datasets are private and will not appear on other users' devices.
-    """
-    email = req.email.strip().lower()
-    if not email or "@" not in email or "." not in email:
-        raise HTTPException(
-            status_code=400,
-            detail="Please provide a valid personal Gmail address (e.g. user@gmail.com)."
-        )
-
-    # Derive clean display name if not explicitly provided
-    name = req.name.strip() if req.name and req.name.strip() else email.split("@")[0].replace(".", " ").title()
-
-    # Generate initials avatar
-    avatar = f"https://ui-avatars.com/api/?name={name.replace(' ', '+')}&background=4f46e5&color=fff&bold=true"
-
-    user_profile = {
-        "google_id": f"google_user_{email.replace('@', '_').replace('.', '_')}",
-        "email": email,
-        "name": name,
-        "picture": avatar,
-        "role": "Personal Workspace Owner",
-        "email_verified": True
-    }
-
-    user_record = upsert_user_record(user_profile)
-    session_jwt = create_session_jwt(user_record)
-
-    logger.info(f"Personal Google/Gmail user '{email}' authenticated into private workspace.")
-
-    return {
-        "success": True,
-        "token": session_jwt,
-        "user": {
-            "name": user_record["name"],
-            "email": user_record["email"],
-            "picture": user_record["picture"],
-            "role": user_record["role"],
-            "provider": "Personal Google / Gmail"
-        },
-        "message": f"Welcome, {name}! Your personal analytics workspace is ready."
-    }
+    """Disabled: unverified email-only login is prohibited for security."""
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Passwordless personal-login is disabled for security. Please sign in with /api/auth/register + /api/auth/login or verified Google OAuth."
+    )
 
 
 def _twilio_configured() -> bool:
@@ -615,9 +546,9 @@ def logout_user():
 # ─── SECURITY API KEYS ENDPOINTS ──────────────────────────────────────────────
 
 @router.get("/security/keys")
-def list_api_keys():
-    """List all created API keys with safe masked prefixes."""
-    keys = api_key_manager.list_keys()
+def list_api_keys(identity: Dict[str, Any] = Depends(get_authenticated_identity)):
+    """List API keys belonging to the authenticated user with safe masked prefixes."""
+    keys = api_key_manager.list_keys(owner_email=identity.get("email"))
     return {
         "keys": keys,
         "total": len(keys)
@@ -625,15 +556,19 @@ def list_api_keys():
 
 
 @router.post("/security/keys")
-def create_api_key(req: CreateApiKeyRequest):
+def create_api_key(
+    req: CreateApiKeyRequest,
+    identity: Dict[str, Any] = Depends(get_authenticated_identity)
+):
     """
-    Generate a new cryptographically secure API key.
+    Generate a new cryptographically secure API key scoped to the authenticated user.
     Raw secret key is returned exactly once in this response.
     """
     created = api_key_manager.create_key(
         name=req.name,
         role=req.role or "Data Analyst",
-        expires_in_days=req.expires_in_days
+        expires_in_days=req.expires_in_days,
+        created_by=identity.get("email")
     )
     return {
         "success": True,
@@ -643,9 +578,12 @@ def create_api_key(req: CreateApiKeyRequest):
 
 
 @router.delete("/security/keys/{key_id}")
-def delete_api_key(key_id: str):
-    """Permanently delete or revoke an API key."""
-    deleted = api_key_manager.delete_key(key_id)
+def delete_api_key(
+    key_id: str,
+    identity: Dict[str, Any] = Depends(get_authenticated_identity)
+):
+    """Permanently delete or revoke an API key owned by the authenticated user."""
+    deleted = api_key_manager.delete_key(key_id, owner_email=identity.get("email"))
     if not deleted:
         raise HTTPException(status_code=404, detail="API key not found.")
     return {
@@ -710,10 +648,13 @@ def get_security_config():
 
 
 @router.post("/security/config/google-client-id")
-def set_google_client_id(req: GoogleClientConfigRequest):
-    """Configure or update the Google Client ID at runtime."""
+def set_google_client_id(
+    req: GoogleClientConfigRequest,
+    identity: Dict[str, Any] = Depends(get_authenticated_identity)
+):
+    """Configure or update the Google Client ID at runtime (authenticated)."""
     DYNAMIC_GOOGLE_CONFIG["client_id"] = req.client_id.strip()
-    logger.info("Google Client ID updated in runtime configuration.")
+    logger.info(f"Google Client ID updated in runtime configuration by {identity.get('email')}.")
     return {
         "success": True,
         "message": "Google Client ID updated successfully.",

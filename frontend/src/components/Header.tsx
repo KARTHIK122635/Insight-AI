@@ -20,6 +20,7 @@ interface HeaderProps {
   theme?: 'dark' | 'light';
   onToggleTheme?: () => void;
   onToggleMobileMenu?: () => void;
+  showDatasetActions?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -40,6 +41,7 @@ export const Header: React.FC<HeaderProps> = ({
   theme = 'dark',
   onToggleTheme,
   onToggleMobileMenu,
+  showDatasetActions = true,
 }) => {
   const [showUserMenu, setShowUserMenu] = React.useState(false);
   return (
@@ -102,7 +104,7 @@ export const Header: React.FC<HeaderProps> = ({
         </button>
 
         {/* Share Dataset Button */}
-        {onOpenShareModal && (
+        {showDatasetActions && onOpenShareModal && (
           <button
             onClick={onOpenShareModal}
             className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-indigo-500/60 text-xs font-medium text-slate-200 hover:text-white transition-all shadow-sm group"
@@ -123,13 +125,15 @@ export const Header: React.FC<HeaderProps> = ({
         )}
 
         {/* Add Custom Chart */}
-        <button
-          onClick={onOpenCustomChartModal}
-          className="hidden md:flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white transition-all shadow-sm"
-        >
-          <Icon name="plus" className="w-3.5 h-3.5 text-white" />
-          <span>Add Custom Chart</span>
-        </button>
+        {showDatasetActions && (
+          <button
+            onClick={onOpenCustomChartModal}
+            className="hidden md:flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white transition-all shadow-sm"
+          >
+            <Icon name="plus" className="w-3.5 h-3.5 text-white" />
+            <span>Add Custom Chart</span>
+          </button>
+        )}
 
         {/* Ask AI Analyst */}
         <button

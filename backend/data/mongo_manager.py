@@ -135,12 +135,12 @@ class MongoManager:
             except Exception as e:
                 logger.error(f"Failed to persist dataset to MongoDB: {e}")
         
-        # Fallback in-memory persistence
+        # Fallback in-memory persistence (explicitly marked as non-durable standby)
         self.fallback_store["insight_datasets"] = [
             d for d in self.fallback_store["insight_datasets"] if d.get("dataset_id") != dataset_id
         ]
         self.fallback_store["insight_datasets"].append(doc_meta)
-        return True
+        return False
 
     def list_saved_datasets(self) -> List[Dict[str, Any]]:
         """Retrieve list of saved dataset metadata from MongoDB."""

@@ -337,11 +337,11 @@ export async function loadSampleDataset(domain: string = 'finance') {
   return res.json();
 }
 
-export async function executeSQL(sql: string, limit: number = 100) {
+export async function executeSQL(sql: string, limit: number = 100, datasetId?: string) {
   const res = await fetch(`${API_BASE}/api/sql/execute`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-    body: JSON.stringify({ sql, limit }),
+    body: JSON.stringify({ sql, limit, dataset_id: datasetId }),
   });
   const data = await res.json();
   if (!res.ok) {

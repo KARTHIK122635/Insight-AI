@@ -6,7 +6,7 @@ from backend.data.mongo_manager import mongo_manager
 from backend.ai.orchestrator import ai_orchestrator
 from backend.ai.gemini_client import gemini_client
 from backend.ai.qwen import qwen_client
-from backend.api.security_deps import get_optional_identity
+from backend.api.security_deps import get_optional_identity, get_authenticated_identity
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
@@ -60,14 +60,28 @@ def chat_with_analyst(
         raise HTTPException(status_code=500, detail=f"AI Analytics error: {str(e)}")
 
 @router.get("/history/{dataset_id}")
-def get_chat_history(dataset_id: str):
-    """Retrieve persistent conversation history for a dataset from MongoDB."""
+def get_chat_history(
+    dataset_id: str,
+    identity: Optional[Dict[str, Any]] = Depends(get_optional_identity)
+):
+    """Retrieve persistent conversation history for an authorized dataset."""
+    owner_email = identity.get("email") if identity else None
+    ds = dataset_store.get_dataset(dataset_id, owner_email=owner_email)
+    if not ds:
+        raise HTTPException(status_code=404, detail="Dataset not found or access denied.")
     history = mongo_manager.get_chat_history(dataset_id)
     return {"history": history}
 
 @router.delete("/history/{dataset_id}")
-def clear_chat_history(dataset_id: str):
-    """Clear conversation history for a dataset from MongoDB."""
+def clear_chat_history(
+    dataset_id: str,
+    identity: Optional[Dict[str, Any]] = Depends(get_optional_identity)
+):
+    """Clear conversation history for an authorized dataset."""
+    owner_email = identity.get("email") if identity else None
+    ds = dataset_store.get_dataset(dataset_id, owner_email=owner_email)
+    if not ds:
+        raise HTTPException(status_code=404, detail="Dataset not found or access denied.")
     success = mongo_manager.clear_chat_history(dataset_id)
     return {"success": success, "message": "Chat history cleared successfully."}
 
@@ -89,7 +103,10 @@ def get_ai_config():
     }
 
 @router.post("/config")
-def update_ai_config(cfg: AIConfigRequest):
+def update_ai_config(
+    cfg: AIConfigRequest,
+    identity: Dict[str, Any] = Depends(get_authenticated_identity)
+):
     """Dynamically set Google Gemini API Key or Hugging Face token at runtime."""
     updated = []
     if cfg.gemini_api_key is not None:

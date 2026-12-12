@@ -3,7 +3,7 @@ import re
 from typing import Optional, Dict, Any
 from fastapi import Header, HTTPException, status, Depends
 from backend.data.api_key_manager import api_key_manager
-from backend.api.auth import decode_session_jwt
+from backend.api.jwt_utils import decode_session_jwt
 
 logger = logging.getLogger("insight_ai.security_deps")
 

@@ -20,7 +20,7 @@ services:
       - key: GOOGLE_CLIENT_ID
         sync: false
       - key: JWT_SECRET
-        sync: false
+        generateValue: true
       - key: SMTP_HOST
         value: smtp.gmail.com
       - key: SMTP_PORT

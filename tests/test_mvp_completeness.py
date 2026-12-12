@@ -175,3 +175,82 @@ def test_sqlite_persistence_roundtrip():
     assert dataset_store.datasets[ds_id]["name"] == "persist_test.csv"
 
     client.delete(f"/api/datasets/{ds_id}")
+
+
+def test_security_regression_controls():
+    """Regression suite for all Critical and High-priority audit findings."""
+    import os
+    import jwt as pyjwt
+    from backend.api.jwt_utils import resolve_jwt_secret
+
+    # 1. Unauthenticated access to admin/config/key endpoints MUST return 401
+    assert client.get("/api/security/keys").status_code == 401
+    assert client.post("/api/security/keys", json={"name": "unauth"}).status_code == 401
+    assert client.delete("/api/security/keys/key_123").status_code == 401
+    assert client.post("/api/security/config/google-client-id", json={"client_id": "abc"}).status_code == 401
+    assert client.post("/api/chat/config", json={"gemini_api_key": "abc"}).status_code == 401
+    assert client.post("/api/mongodb/connect", json={"uri": "mongodb://localhost:27017"}).status_code == 401
+    assert client.get("/api/mongodb/collections").status_code == 401
+
+    # 2. Passwordless personal-login MUST be disabled (403)
+    assert client.post("/api/auth/personal-login", json={"email": "victim@gmail.com"}).status_code == 403
+
+    # 3. Unverified forged Google JWT MUST be rejected (401)
+    forged_google_jwt = pyjwt.encode({"email": "victim@gmail.com", "sub": "123"}, "wrong_key", algorithm="HS256")
+    assert client.post("/api/auth/google", json={"credential": forged_google_jwt}).status_code == 401
+
+    # 4. Weak or missing JWT_SECRET in production MUST fail securely
+    old_secret = os.environ.get("JWT_SECRET")
+    old_render = os.environ.get("RENDER")
+    try:
+        os.environ["JWT_SECRET"] = "short"
+        try:
+            resolve_jwt_secret()
+            assert False, "Expected RuntimeError for weak JWT_SECRET"
+        except RuntimeError:
+            pass
+
+        os.environ.pop("JWT_SECRET", None)
+        os.environ["RENDER"] = "true"
+        try:
+            resolve_jwt_secret()
+            assert False, "Expected RuntimeError for missing JWT_SECRET in production"
+        except RuntimeError:
+            pass
+    finally:
+        if old_secret is not None:
+            os.environ["JWT_SECRET"] = old_secret
+        else:
+            os.environ.pop("JWT_SECRET", None)
+        if old_render is not None:
+            os.environ["RENDER"] = old_render
+        else:
+            os.environ.pop("RENDER", None)
+
+    # 5. Cross-user SQL Studio and Chat History isolation
+    u1_email = f"sec_u1_{uuid.uuid4().hex[:6]}@example.com"
+    u2_email = f"sec_u2_{uuid.uuid4().hex[:6]}@example.com"
+    t1 = client.post("/api/auth/register", json={"name": "U1", "email": u1_email, "password": "password123"}).json()["token"]
+    t2 = client.post("/api/auth/register", json={"name": "U2", "email": u2_email, "password": "password123"}).json()["token"]
+    h1 = {"Authorization": f"Bearer {t1}"}
+    h2 = {"Authorization": f"Bearer {t2}"}
+
+    up1 = client.post("/api/datasets/upload", headers=h1, files={"file": ("u1.csv", b"secret_val\n999\n", "text/csv")})
+    assert up1.status_code == 200
+    ds1 = up1.json()["dataset_id"]
+
+    up2 = client.post("/api/datasets/upload", headers=h2, files={"file": ("u2.csv", b"public_val\n1\n", "text/csv")})
+    assert up2.status_code == 200
+    ds2 = up2.json()["dataset_id"]
+
+    # User 2 cannot query User 1's dataset_id directly
+    assert client.post("/api/sql/execute", headers=h2, json={"sql": "SELECT * FROM dataset", "dataset_id": ds1}).status_code == 404
+    # User 2 cannot query User 1's table name data_<ds1> even when passing their own ds2
+    cross_sql = client.post("/api/sql/execute", headers=h2, json={"sql": f"SELECT * FROM data_{ds1}", "dataset_id": ds2})
+    assert cross_sql.status_code == 400
+    # User 2 cannot read or clear User 1's chat history
+    assert client.get(f"/api/chat/history/{ds1}", headers=h2).status_code == 404
+    assert client.delete(f"/api/chat/history/{ds1}", headers=h2).status_code == 404
+
+    client.delete(f"/api/datasets/{ds1}", headers=h1)
+    client.delete(f"/api/datasets/{ds2}", headers=h2)

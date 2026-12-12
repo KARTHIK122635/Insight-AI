@@ -38,9 +38,14 @@ def test_get_current_user_unauthorized():
     res_invalid = client.get("/api/auth/me", headers={"Authorization": "Bearer invalid_token_xyz"})
     assert res_invalid.status_code == 401
 
+def _auth_headers():
+    token = client.post("/api/auth/demo-google").json()["token"]
+    return {"Authorization": f"Bearer {token}"}
+
 def test_api_key_generation_and_masking():
     """Verify API key creation generates iak_live_ prefix and does not leak raw keys in list."""
-    res = client.post("/api/security/keys", json={
+    headers = _auth_headers()
+    res = client.post("/api/security/keys", headers=headers, json={
         "name": "Automated ETL Pipeline",
         "role": "Data Analyst",
         "expires_in_days": 45
@@ -55,7 +60,7 @@ def test_api_key_generation_and_masking():
     assert len(raw_key) > 30
 
     # List keys and ensure raw_key is NOT in the listing
-    list_res = client.get("/api/security/keys")
+    list_res = client.get("/api/security/keys", headers=headers)
     assert list_res.status_code == 200
     keys_list = list_res.json()["keys"]
     matching = next((k for k in keys_list if k["key_id"] == key_id), None)
@@ -67,8 +72,9 @@ def test_api_key_generation_and_masking():
 
 def test_api_key_verification_workbench():
     """Verify live key testing against /api/security/keys/verify."""
+    headers = _auth_headers()
     # Create key
-    res = client.post("/api/security/keys", json={
+    res = client.post("/api/security/keys", headers=headers, json={
         "name": "Workbench Verification Key",
         "role": "Administrator"
     })
@@ -95,7 +101,8 @@ def test_api_key_verification_workbench():
 
 def test_api_key_revocation_and_deletion():
     """Verify revoking or deleting an API key immediately disallows access."""
-    res = client.post("/api/security/keys", json={
+    headers = _auth_headers()
+    res = client.post("/api/security/keys", headers=headers, json={
         "name": "Temporary Test Key",
         "role": "Read-Only"
     })
@@ -107,7 +114,7 @@ def test_api_key_revocation_and_deletion():
     assert v1.json()["valid"] is True
 
     # Delete key
-    del_res = client.delete(f"/api/security/keys/{key_id}")
+    del_res = client.delete(f"/api/security/keys/{key_id}", headers=headers)
     assert del_res.status_code == 200
 
     # Verify it is now rejected
@@ -116,8 +123,9 @@ def test_api_key_revocation_and_deletion():
 
 def test_security_dependency_injection():
     """Verify get_authenticated_identity with both X-API-Key and Bearer JWT."""
+    headers = _auth_headers()
     # 1. API key header
-    create_res = client.post("/api/security/keys", json={"name": "Dep Injection Key"})
+    create_res = client.post("/api/security/keys", headers=headers, json={"name": "Dep Injection Key"})
     api_key = create_res.json()["key"]["raw_key"]
     identity = get_authenticated_identity(x_api_key=api_key)
     assert identity["auth_type"] == "api_key"
@@ -131,21 +139,23 @@ def test_security_dependency_injection():
     assert jwt_identity["email"] == "alex.morgan@enterprise.google.com"
 
 def test_security_config_endpoints():
-    """Verify GET and POST for security configuration."""
+    """Verify GET and authenticated POST for security configuration."""
+    headers = _auth_headers()
     cfg_res = client.get("/api/security/config")
     assert cfg_res.status_code == 200
     cfg = cfg_res.json()
     assert "google_oauth" in cfg
     assert "api_keys" in cfg
 
-    set_res = client.post("/api/security/config/google-client-id", json={
+    set_res = client.post("/api/security/config/google-client-id", headers=headers, json={
         "client_id": "123456789-abcdefghijklmnopqrstuvwxyz.apps.googleusercontent.com"
     })
     assert set_res.status_code == 200
     assert set_res.json()["configured"] is True
 
 def test_ai_config_endpoints():
-    """Verify GET and POST /api/chat/config for Gemini and HF configuration."""
+    """Verify GET and authenticated POST /api/chat/config for Gemini and HF configuration."""
+    headers = _auth_headers()
     res = client.get("/api/chat/config")
     assert res.status_code == 200
     data = res.json()
@@ -153,7 +163,7 @@ def test_ai_config_endpoints():
     assert "gemini" in data
     assert "huggingface" in data
 
-    update_res = client.post("/api/chat/config", json={
+    update_res = client.post("/api/chat/config", headers=headers, json={
         "gemini_api_key": "AIzaSyTestKey1234567890abcdef"
     })
     assert update_res.status_code == 200
@@ -265,24 +275,12 @@ def test_multi_user_data_isolation_and_privacy():
     assert del_a.status_code == 200
 
 def test_personal_gmail_login():
-    """Verify login with personal Gmail address and isolated session issuance."""
+    """Verify passwordless personal-login endpoint is disabled (403) for security."""
     res = client.post("/api/auth/personal-login", json={
         "email": "karthik.engineer@gmail.com",
         "name": "Karthik E"
     })
-    assert res.status_code == 200
-    data = res.json()
-    assert data["success"] is True
-    assert "token" in data
-    assert data["user"]["email"] == "karthik.engineer@gmail.com"
-    assert data["user"]["name"] == "Karthik E"
-    assert data["user"]["provider"] == "Personal Google / Gmail"
-
-    # Verify invalid email format is rejected
-    bad_res = client.post("/api/auth/personal-login", json={
-        "email": "invalid_email_without_at"
-    })
-    assert bad_res.status_code == 400
+    assert res.status_code == 403
 
 def test_dataset_sharing_view_and_editor_permissions():
     """Verify share link generation, public/guest lookup, view-only enforcement, and editor collaboration."""
@@ -397,11 +395,14 @@ def test_laptop_vs_mobile_cross_device_isolation():
     - Verifies Mobile device sees 0 datasets, active_id is None, and Laptop's data cannot be accessed.
     """
     import io
+    import uuid
 
-    # 1. Laptop signs in with personal Gmail
-    laptop_login = client.post("/api/auth/personal-login", json={
-        "email": "laptop.user@gmail.com",
-        "name": "Laptop User"
+    # 1. Laptop registers and signs in with password auth
+    laptop_email = f"laptop_{uuid.uuid4().hex[:6]}@gmail.com"
+    laptop_login = client.post("/api/auth/register", json={
+        "email": laptop_email,
+        "name": "Laptop User",
+        "password": "password123"
     })
     assert laptop_login.status_code == 200
     laptop_token = laptop_login.json()["token"]
@@ -423,10 +424,12 @@ def test_laptop_vs_mobile_cross_device_isolation():
     assert laptop_ds_id in laptop_items
     assert laptop_list.json()["active_id"] == laptop_ds_id
 
-    # 4. Mobile user signs in with different personal Gmail
-    mobile_login = client.post("/api/auth/personal-login", json={
-        "email": "mobile.user@gmail.com",
-        "name": "Mobile User"
+    # 4. Mobile user registers with a different email
+    mobile_email = f"mobile_{uuid.uuid4().hex[:6]}@gmail.com"
+    mobile_login = client.post("/api/auth/register", json={
+        "email": mobile_email,
+        "name": "Mobile User",
+        "password": "password123"
     })
     assert mobile_login.status_code == 200
     mobile_token = mobile_login.json()["token"]

@@ -1,9 +1,10 @@
 import logging
 from typing import Optional, Dict, Any
 from pydantic import BaseModel
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Depends
 from backend.data.mongo_manager import mongo_manager
 from backend.data.store import dataset_store
+from backend.api.security_deps import get_authenticated_identity
 
 logger = logging.getLogger("insight_ai.api.mongodb")
 router = APIRouter(prefix="/api/mongodb", tags=["MongoDB Integration"])
@@ -27,7 +28,10 @@ def get_mongodb_status():
     return mongo_manager.get_status()
 
 @router.post("/connect")
-def connect_mongodb(req: MongoConnectRequest):
+def connect_mongodb(
+    req: MongoConnectRequest,
+    identity: Dict[str, Any] = Depends(get_authenticated_identity)
+):
     """Dynamically connect to a MongoDB Atlas cluster or local database instance."""
     if not req.uri or not req.uri.strip():
         raise HTTPException(status_code=400, detail="MongoDB URI cannot be empty.")
@@ -48,7 +52,7 @@ def connect_mongodb(req: MongoConnectRequest):
     }
 
 @router.get("/collections")
-def list_mongodb_collections():
+def list_mongodb_collections(identity: Dict[str, Any] = Depends(get_authenticated_identity)):
     """List available collections in the active MongoDB database."""
     status = mongo_manager.get_status()
     return {
@@ -58,7 +62,10 @@ def list_mongodb_collections():
     }
 
 @router.post("/import")
-def import_from_mongodb(req: MongoImportRequest):
+def import_from_mongodb(
+    req: MongoImportRequest,
+    identity: Dict[str, Any] = Depends(get_authenticated_identity)
+):
     """Import documents from a MongoDB collection directly into DuckDB analytical pipeline."""
     if not req.collection_name:
         raise HTTPException(status_code=400, detail="Collection name is required.")
@@ -70,7 +77,7 @@ def import_from_mongodb(req: MongoImportRequest):
         
         name = req.dataset_name or f"Mongo_{req.collection_name}"
         col_mapping = {c: c for c in df.columns}
-        dataset_id = dataset_store.add_dataset(name, df, col_mapping)
+        dataset_id = dataset_store.add_dataset(name, df, col_mapping, owner_email=identity.get("email"))
 
         return {
             "success": True,
@@ -86,13 +93,17 @@ def import_from_mongodb(req: MongoImportRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.post("/export")
-def export_to_mongodb(req: MongoExportRequest):
+def export_to_mongodb(
+    req: MongoExportRequest,
+    identity: Dict[str, Any] = Depends(get_authenticated_identity)
+):
     """Export active DuckDB dataset into a MongoDB collection."""
-    d_id = req.dataset_id or dataset_store.active_dataset_id
+    owner_email = identity.get("email")
+    d_id = req.dataset_id or dataset_store.get_active_dataset_id(owner_email=owner_email)
     if not d_id:
         raise HTTPException(status_code=400, detail="No active dataset selected for export.")
     
-    ds = dataset_store.get_dataset(d_id)
+    ds = dataset_store.get_dataset(d_id, owner_email=owner_email)
     if not ds or "df" not in ds:
         raise HTTPException(status_code=404, detail=f"Dataset {d_id} not found in store.")
     

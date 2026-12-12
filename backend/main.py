@@ -100,6 +100,11 @@ async def rate_limit_middleware(request, call_next):
         client_ip = request.client.host if request.client else "unknown"
         now = time.time()
         window_start = now - 60.0
+        # Periodically prune stale IP keys to prevent unbounded memory growth
+        if len(_rate_buckets) > 1000:
+            stale_ips = [ip for ip, ts in list(_rate_buckets.items()) if not ts or ts[-1] <= window_start]
+            for ip in stale_ips:
+                _rate_buckets.pop(ip, None)
         _rate_buckets[client_ip] = [t for t in _rate_buckets[client_ip] if t > window_start]
         if len(_rate_buckets[client_ip]) >= RATE_LIMIT_MAX_REQ:
             return JSONResponse(status_code=429, content={"detail": "Rate limit exceeded. Please wait a moment."})
